@@ -36,7 +36,7 @@
 - **Digital Link 二维码**：零售收银台和手机都能扫，面向 GS1 Sunrise 2027
 - **GS1 DataMatrix**：医药、生鲜追溯常用
 
-GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标签上写明原因。日期写成 Excel 日期、`2027-12-31` 或 `271231` 都行。
+GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标签上写明原因。日期写成 Excel 日期（单元格设成哪种日期格式都行）、`2027-12-31` 或 `271231` 都行。同一 GTIN 的不同批号 / 有效期各印各的，不会被去重合并。
 
 ## 数据安全
 
@@ -49,34 +49,55 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 
 <br>
 
-**CSV 编码**：带 BOM 的文件按 BOM；没有 BOM 时先按 UTF-8 严格解码，不是 UTF-8 再按本地编码读——中文环境用 GBK（中文版 Excel 另存「CSV（逗号分隔）」的编码，状态栏会提示），其他语言环境用 Windows-1252。xlsx / xls 不受影响。
+**码里的内容 = 表格里看到的内容**：
 
-**各项上限**：文件 60 MB、20 万行、单表 256 列、全部 sheet 合计 300 万单元格、预览渲染 2000 枚（超出时页数仍按全部统计，点打印会问你是否渲染全部）。
+- CSV 一律按文本读，不做任何类型推断：`000123`、`1E5`、20 位编号、`2028-01-01` 都原样进码，不会变成 `123`、`100000`、`12345678901234567000`、`46753`。
+- xlsx / xls 取单元格的显示文本：设了 `000000` 格式的 123 是 `000123`，日期是 `2028-01-01` 而不是序列号；「常规」格式的长整数（如 EAN-13）保留完整数字，不会缩写成 `6.90123E+12`。筛选和合计用的是数字原值，所以显示成 `12%`、`1,234.50` 的列照样能比大小、能相加。
+- Key 超过 300 字符的行不出码，标签上直接显示错误，状态栏会提示有几行——绝不把截断后的内容编进码里。
+
+**CSV 编码**：带 BOM 的文件按 BOM（含 Excel「Unicode 文本」的 UTF-16）；没有 BOM 时先按 UTF-8 严格解码，不是 UTF-8 再按本地编码读——中文环境用 GBK（中文版 Excel 另存「CSV（逗号分隔）」的编码，状态栏会提示），其他语言环境用 Windows-1252。分隔符自动识别逗号、分号、Tab，也认 Excel 的 `sep=;` 首行。
+
+**只认三种文件**：解析前先看文件头，只放行 xlsx（zip 内须是 Excel 的 OOXML 结构）、xls（OLE）和纯文本 CSV。ODS、Numbers、HTML 表格、SYLK 等 SheetJS 能自动识别的其它格式一律拒绝，不让它们进入解析器。CSV 用本项目自己的解析器，不经过 SheetJS。
+
+**各项上限**：文件 60 MB、20 万行、单表 256 列、全部 sheet 合计 300 万单元格、预览渲染 2000 枚（超出时页数仍按全部统计，点打印会问你是否渲染全部）、一次最多打印 5000 枚（再多会提示你用「条数范围」分批打，并自动填好第一批的范围）。
 
 **已做的防护**，每条都用构造的攻击样例实测过，不是只读代码下的结论：
 
-- 全项目**零 `innerHTML` 写入**，表格内容只走 DOM 文本节点；CSP 额外开启 `require-trusted-types-for 'script'`，从平台层面堵死这类写入。含 `<img onerror>` / `<script>` / `<svg onload>` 的表格实测全部按纯文本打印。
+- CSP 的 `script-src` **只放行页面里 6 段脚本各自的 SHA-256**，没有 `'unsafe-inline'`。就算页面被插进一段别的脚本，浏览器也会拒绝执行（实测拦截并报 CSP 违规）。改过任何一段脚本都要运行 `node tools/check.mjs --fix` 更新哈希，CI 会核对。
+- 全项目**零 `innerHTML` 写入**，表格内容只走 DOM 文本节点；CSP 额外开启 `require-trusted-types-for 'script'`，从平台层面堵死这类写入。含 `<img onerror>` / `<script>` / `<svg onload>` 的表格实测全部按纯文本打印。`tools/check.mjs` 会在 CI 里检查本项目代码中没有 `innerHTML` 等写入。
 - 以表格内容为键的字典一律 `Object.create(null)`。表头与取值均为 `__proto__` / `constructor` 的表格实测 `Object.prototype` 零变化。
 - SheetJS 用 0.20.3，已含 [CVE-2023-30533](https://cdn.sheetjs.com/advisories/CVE-2023-30533)（原型污染）与 [CVE-2024-22363](https://cdn.sheetjs.com/advisories/CVE-2024-22363)（ReDoS）修复。
 - 超大表格展开前先夹到限额内——否则一个只有 2 个真实单元格的几 KB 文件可以声明 2560 万格（要 12.3 秒 / 463 MB），xlsx 最大能声明 170 亿格。这个预算由所有 sheet 共用，几 KB 的文件塞几百个 sheet 也放大不了。
-- 单元格与表头都截断到 300 字符。
+- 防点击劫持：页面被嵌进别人的 iframe 时不显示界面，只提示「请直接打开」（含禁用脚本的沙箱 iframe）。
+- 表头与非 Key 单元格截断到 300 字符；Key 超长按上面说的整行报错。
 
-**三点如实说明**，是浏览器与 GitHub Pages 的固有限制，不是本工具的缺陷，日常使用没有实际影响：
+**两点如实说明**，是浏览器与 GitHub Pages 的固有限制，日常使用没有实际影响：
 
-- 页面可以被别的网站嵌进 iframe——`frame-ancestors` 写在 `<meta>` 里不生效，而 Pages 不允许自定义响应头。跨源 iframe 读不到你的数据，最多是点击劫持；真要堵死就部署到能设响应头的地方。
-- 单文件方案要求 `script-src` 保留 `'unsafe-inline'`，所以防线完全押在「绝不把不可信内容当 HTML 写入」上，这也是要开 Trusted Types 的原因。
-- 压缩炸弹未额外处理：60 MB 上限内仍可构造高膨胀比文件占满内存。属自伤范畴（你自己选择打开的文件），关掉标签页即可。
+- 防嵌入靠的是页面里的脚本判断，不是 `frame-ancestors` 响应头——它写在 `<meta>` 里不生效，而 Pages 不允许自定义响应头。真要在协议层堵死，就部署到能设响应头的地方。
+- 压缩炸弹没有额外处理：实测一个 812 KB 的 xlsx 解压出 800 MB，约 2.4 秒正常结束，峰值内存约 0.9 GB。属自伤范畴（你自己选择打开的文件），关掉标签页即可释放。
 
-**内联依赖指纹**（单文件用不了 SRI，便于核对是否被改动，对 `<script>` 与 `</script>` 之间的内容按 UTF-8 计算）：
+**脚本指纹**（对 `<script>` 与 `</script>` 之间的全部内容按 UTF-8 计算，含首尾换行——与页面 `<meta>` 里 CSP 的哈希是同一个值，可以直接对照）：
 
 | 段落 | 字节数 | SHA-256 (base64) |
 |---|---|---|
-| SheetJS xlsx 0.20.3 | 951,971 | `2HJ+3EsM84THwnYlLN3a28HW12zshXXDxoIjxXShNQg=` |
-| qrcode.js (Kazuhiko Arase) | 56,693 | `uAoMx2wD1+RB2HTfVw+PyT2VbBl21HbhUlg40bXNcbg=` |
-| 码制模块（本项目） | 13,578 | `1D5m/rJuDAbWH/mzhUxe4jZh9+Jby5BSu+hQJU898q0=` |
-| 应用逻辑（本项目） | 46,638 | `Ow/V2T/7dBf5GXelIZ7kh0NLBLYfLm7o6s1oVUGcdwY=` |
+| 防嵌入检测（本项目） | 71 | `sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=` |
+| SheetJS xlsx 0.20.3 | 951,973 | `qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=` |
+| qrcode.js (Kazuhiko Arase) | 56,695 | `SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=` |
+| 码制模块（本项目） | 20,467 | `R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=` |
+| 数据解析模块（本项目） | 21,823 | `1UBUaEfyKM75uZu3LqUU9AuMrrR9a8Or+lZgf1P0L0Y=` |
+| 应用逻辑（本项目） | 50,350 | `BfQKCTv/VXzXJ/QRJUzDo4lTWBDLUqWlrnWXaWDntwo=` |
 
-> SheetJS 这份取自 npm 的 `@e965/xlsx` 镜像而非官方 <https://cdn.sheetjs.com>；版本号高于两个 CVE 的修复版本，也已用恶意文件实测未复现原型污染。若有供应链合规要求，建议自行从官方源替换同版本文件。
+> SheetJS 这份取自 npm 的 `@e965/xlsx` 镜像而非官方 <https://cdn.sheetjs.com>；版本号高于两个 CVE 的修复版本，也已用恶意文件实测未复现原型污染。若有供应链合规要求，建议自行从官方源替换同版本文件。两个第三方库的哈希钉在 `tools/check.mjs` 里，被改动一个字节 CI 都会失败。（旧版 README 记录的是去掉首尾换行后的值 `2HJ+3EsM…` / `uAoMx2wD…`，内容相同。）
+
+**核对拿到的文件**：别人转来的 `index.html` 可能被改过（比如删掉了 CSP）。从 [Releases](https://github.com/foodsaid/QRprint/releases) 下载的版本附有 `SHA256SUMS` 和 GitHub 来源证明，可以这样核对：
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+```bash
+gh attestation verify index.html -R foodsaid/QRprint
+```
 
 </details>
 
@@ -85,18 +106,33 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 
 <br>
 
-`index.html` 内部按顺序分五段，都有中文注释：界面样式 → 标签排版引擎（改了会直接影响出纸）→ [SheetJS](https://sheetjs.com)（Apache-2.0）→ [qrcode.js](http://www.d-project.com/)（MIT）→ 本项目实现的 Code 128 / DataMatrix → 应用逻辑。
+`index.html` 内部按顺序分几段，都有中文注释：防嵌入检测 → 界面样式 → 标签排版引擎（改了会直接影响出纸）→ [SheetJS](https://sheetjs.com)（Apache-2.0）→ [qrcode.js](http://www.d-project.com/)（MIT）→ 本项目实现的 Code 128 / DataMatrix → 数据解析模块（文件识别、CSV / Excel 取值）→ 应用逻辑。
 
-改版式看 `a4Metrics()` 与 `renderLabels()`，表头别名在 `ALIAS`，各项上限在文件开头的 `MAX*` 常量。
+改版式看 `a4Metrics()` 与 `layoutA4()` / `layoutLabels()`，表头别名在数据解析模块的 `ALIAS`，解析上限在数据解析模块开头、界面上限在应用逻辑开头的 `MAX*` 常量。
 
-动过码制模块记得跑测试（只要 Node，无依赖）：
+**改完任何一段脚本，先运行这个**，否则 CSP 哈希对不上，整页脚本都会被浏览器拦下（CI 也会失败）：
+
+```bash
+node tools/check.mjs --fix
+```
+
+它会更新 CSP 与上面的指纹表，并检查没有未登记的脚本、内联事件属性和 `innerHTML` 写入。检查器本身也有测试（`node test/check.test.mjs`）：用 `</script >`、`--!>` 提前结束注释等浏览器认、简单正则容易漏的写法篡改页面，确认它一定会拒绝。
+
+测试只要 Node，无依赖：
 
 ```bash
 node test/codes.test.mjs
+```
+
+```bash
 node test/gs1.test.mjs
 ```
 
-609 项断言，直接从 `index.html` 里抠代码来跑，所以仓库不存第二份源码、也不需要构建。覆盖 Code 128 的图案表不变量与编解码往返、DataMatrix 的 RS 校验子归零（52×52 按交错块分别校验） / 全尺寸放置双射性 / 位图往返、以及输出 SVG 无外部引用。`gs1.test.mjs` 跑的是姊妹项目 [qrbarcode](https://github.com/foodsaid/qrbarcode) 的同一份 GS1 测试向量（`test/gs1_vectors.json`，CI 会核对与上游逐字节相同），保证两边生成的 Digital Link 和元素串完全一致；GS1 DataMatrix 以 FNC1 开头、变长字段之间用 FNC1 分隔，交叉解码要求 zxing-cpp 识别为 `]d2`。
+```bash
+node test/data.test.mjs
+```
+
+都直接从 `index.html` 里抠代码来跑，所以仓库不存第二份源码、也不需要构建。`codes` 609 项，覆盖 Code 128 的图案表不变量与编解码往返、DataMatrix 的 RS 校验子归零（52×52 按交错块分别校验） / 全尺寸放置双射性 / 位图往返、以及输出 SVG 无外部引用。`gs1.test.mjs` 跑的是姊妹项目 [qrbarcode](https://github.com/foodsaid/qrbarcode) 的同一份 GS1 测试向量（`test/gs1_vectors.json`，CI 会核对与上游逐字节相同），保证两边生成的 Digital Link 和元素串完全一致；GS1 DataMatrix 以 FNC1 开头、变长字段之间用 FNC1 分隔，交叉解码要求 zxing-cpp 识别为 `]d2`。`data` 覆盖 CSV / xlsx / xls 的取值是否与表格显示一致、日期单元格（含 1904 日期系统）、Key 超长报错、文件类型白名单、编码识别、展开预算与原型污染。CI 还会用无头 Chrome 打开页面，确认脚本在 CSP 下真的跑起来了。
 
 **真实解码器交叉验证**：CI 里把页面实际生成的二维码、Code 128、DataMatrix 导出成模块矩阵，交给与本项目毫无共同代码的 [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) 解码，逐个核对内容、码制和纠错等级（`test/crosscheck/`）。本地运行：
 

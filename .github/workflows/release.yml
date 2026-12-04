@@ -1,0 +1,51 @@
+name: Release assets
+
+# 发布 Release 时自动附上 index.html、SHA256SUMS，并生成 GitHub 来源证明（Artifact Attestation）。
+# 用户拿到文件（U 盘、微信转来的也一样）后可以核对：
+#   sha256sum -c SHA256SUMS
+#   gh attestation verify index.html -R foodsaid/QRprint
+# 旧的 Release 可在 Actions 页手动运行本工作流、填入 tag 补上。
+
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要补发校验和与来源证明的 Release tag（如 v1.2.0）'
+        required: true
+
+permissions: {}
+
+# Actions are pinned to commit SHAs
+jobs:
+  assets:
+    name: 校验和与来源证明
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # 上传 Release 附件
+      id-token: write        # Sigstore 签名用的 OIDC 令牌
+      attestations: write    # 写入来源证明
+    env:
+      TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        ref: refs/tags/${{ env.TAG }}
+        persist-credentials: false
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      with:
+        node-version: '22'
+    - name: 核对 CSP 哈希与 README 指纹（旧 tag 没有该脚本则跳过）
+      run: if [ -f tools/check.mjs ]; then node tools/check.mjs; else echo "该 tag 早于 tools/check.mjs，跳过"; fi
+    - name: 生成 SHA256SUMS
+      run: |
+        sha256sum index.html > SHA256SUMS
+        cat SHA256SUMS
+    - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+      with:
+        subject-path: index.html
+    - name: 上传到 Release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh release upload "$TAG" index.html SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
