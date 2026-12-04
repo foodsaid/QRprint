@@ -29,6 +29,8 @@ jobs:
         node-version: '22'
     - name: CSP 哈希 / README 指纹 / 零 HTML 写入 核对
       run: node tools/check.mjs
+    - name: 核对脚本自身能识破篡改（</script >、--!> 等写法）
+      run: node test/check.test.mjs
     - name: Code 128 / DataMatrix 自测
       run: node test/codes.test.mjs
     - name: GS1 测试（与 qrbarcode 共用测试向量）

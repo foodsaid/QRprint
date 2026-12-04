@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const HTML_PATH = join(ROOT, 'index.html');
+// QRP_CHECK_HTML 只给 test/check.test.mjs 用：拿篡改过的副本验证检查器会拒绝
+const HTML_PATH = process.env.QRP_CHECK_HTML || join(ROOT, 'index.html');
 const README_PATH = join(ROOT, 'README.md');
 const FIX = process.argv.includes('--fix');
 
@@ -47,12 +48,22 @@ if (/\r/.test(html)) fail('index.html 含 CR 换行符：请保持 LF（见 .git
 const text = html.replace(/\r\n?/g, '\n');
 
 /* ------------------------------------------------------ 找出所有脚本 */
+// 结束标签按浏览器的规则认：</script 后面跟空白、/ 或 > 都算结束（</script >、</SCRIPT/> 也是），
+// 否则检查器眼里的脚本边界会和浏览器不一致。注释里的 <script 也一并当作脚本（只会更严）。
 const scripts = [];
 {
-  const re = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  const open = /<script\b([^>]*)>/gi;
+  const close = /<\/script[\t\n\f\r />]/gi;
   let m;
-  while ((m = re.exec(text))) {
-    scripts.push({ attrs: m[1], body: m[2], start: m.index });
+  while ((m = open.exec(text))) {
+    const bodyStart = m.index + m[0].length;
+    close.lastIndex = bodyStart;
+    const c = close.exec(text);
+    if (!c) { fail('有一段 <script> 没有结束标签'); break; }
+    const gt = text.indexOf('>', c.index);
+    const end = gt < 0 ? text.length : gt + 1;
+    scripts.push({ attrs: m[1], body: text.slice(bodyStart, c.index), start: m.index, end });
+    open.lastIndex = end;
   }
 }
 for (const s of scripts) {
@@ -66,9 +77,13 @@ for (const seg of SEGMENTS) {
   if (at < 0) { fail(`找不到标记注释：${seg.marker}`); continue; }
   const s = scripts.find((x) => x.start > at);
   if (!s) { fail(`标记 ${seg.marker} 后面没有 <script>`); continue; }
-  // 标记与脚本之间只能有注释与空白，防止标记认错段
-  const between = text.slice(at, s.start).replace(/<!--[\s\S]*?-->/g, '').trim();
-  if (between !== '') fail(`标记 ${seg.marker} 与其 <script> 之间有多余内容`);
+  // 标记注释必须紧挨着它的 <script>（中间只能有空白），防止标记认错段。
+  // 浏览器在 --!> 处也会结束注释，所以注释正文里不许出现 --!> 或嵌套的 <!--
+  const end = text.indexOf('-->', at);
+  const body = end < 0 ? '' : text.slice(at + 4, end);
+  if (end < 0 || end > s.start || /--!>|<!--/.test(body) || text.slice(end + 3, s.start).trim() !== '') {
+    fail(`标记 ${seg.marker} 必须是一条完整的注释，且紧挨着它的 <script>`);
+  }
   const hash = sha(s.body);
   found.push({ ...seg, script: s, hash, bytes: Buffer.byteLength(s.body, 'utf8') });
   if (seg.pin && hash !== seg.pin) {
@@ -86,10 +101,9 @@ for (const s of scripts) {
 /* ------------------------------------------- 脚本以外不许有可执行入口 */
 {
   let outside = text;
-  for (const s of [...scripts].reverse()) {
-    outside = outside.slice(0, s.start) + outside.slice(s.start + s.attrs.length + s.body.length + 17);
-  }
-  outside = outside.replace(/<!--[\s\S]*?-->/g, '');
+  for (const s of [...scripts].reverse()) outside = outside.slice(0, s.start) + outside.slice(s.end);
+  // 注释不剔除，连注释里的标签一起查：浏览器对注释结束的判断（--!> 等）与简单正则不同，
+  // 剔除注释反而可能把真实生效的标签当成注释漏掉。代价只是注释里不能写带 on*= 的示例标签
   const tags = outside.match(/<[a-z][^>]*>/gi) || [];
   for (const t of tags) {
     if (/\son[a-z]+\s*=/i.test(t)) fail(`内联事件属性会被 CSP 拦下：${t.slice(0, 80)}`);

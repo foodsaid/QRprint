@@ -116,7 +116,7 @@ gh attestation verify index.html -R foodsaid/QRprint
 node tools/check.mjs --fix
 ```
 
-它会更新 CSP 与上面的指纹表，并检查没有未登记的脚本、内联事件属性和 `innerHTML` 写入。
+它会更新 CSP 与上面的指纹表，并检查没有未登记的脚本、内联事件属性和 `innerHTML` 写入。检查器本身也有测试（`node test/check.test.mjs`）：用 `</script >`、`--!>` 提前结束注释等浏览器认、简单正则容易漏的写法篡改页面，确认它一定会拒绝。
 
 测试只要 Node，无依赖：
 
