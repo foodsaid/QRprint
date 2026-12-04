@@ -1,0 +1,289 @@
+/* =====================================================================
+   数据解析模块（QRPData）的离线验证
+   ---------------------------------------------------------------------
+   与 codes.test.mjs 一样，直接从 ../index.html 里抠出 SheetJS 与数据解析模块来跑，
+   不复制源码、不需要构建。
+
+   运行：  node test/data.test.mjs
+   除 Node 本身外没有任何依赖。全部通过时退出码为 0。
+
+   这里守的是「码里的内容必须和表格里看到的一模一样」：
+   CSV 的 000123 / 1E5 / 20 位编号 / 日期必须原样，xlsx 的格式化数字与日期按显示文本，
+   Key 超长必须报错而不是截断后照样出码；外加文件类型白名单与各项上限。
+   ===================================================================== */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const HTML = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.html'), 'utf8');
+function block(marker) {
+  const at = HTML.indexOf(marker);
+  if (at < 0) throw new Error('index.html 里找不到标记：' + marker);
+  const open = HTML.indexOf('<script>\n', at);
+  const close = HTML.indexOf('\n</script>', open);
+  return HTML.slice(open + '<script>\n'.length, close);
+}
+const XLSX = new Function(block('<!-- ===== 内联依赖 1/2') + '\nreturn XLSX;')();
+// 数据模块不许碰 DOM：这里求值时根本没有 document / window
+const D = new Function(block('<!-- ===== 数据解析模块') + '\nreturn QRPData;')();
+
+let pass = 0, fail = 0;
+const ok = (name, cond, extra) => {
+  if (cond) pass++;
+  else { fail++; console.log('  FAIL:', name, extra === undefined ? '' : JSON.stringify(extra)); }
+};
+const eq = (name, a, b) => ok(name, JSON.stringify(a) === JSON.stringify(b), { got: a, want: b });
+const throws = (name, fn, re) => {
+  try { fn(); ok(name, false, 'did not throw'); }
+  catch (e) { ok(name, re.test(e.message), e.message); }
+};
+const section = (s) => console.log('\n=== ' + s + ' ===');
+
+const enc = (s) => new TextEncoder().encode(s);
+const csvTable = (s, lang) => D.buildTable(D.readFile(enc(s), XLSX, lang).grids);
+const items = (t) => t.rows.map((r) => r.item);
+
+function book(cells, bookType = 'xlsx') {
+  const ws = {};
+  let maxR = 0, maxC = 0;
+  for (const [addr, cell] of Object.entries(cells)) {
+    ws[addr] = cell;
+    const p = XLSX.utils.decode_cell(addr);
+    maxR = Math.max(maxR, p.r); maxC = Math.max(maxC, p.c);
+  }
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: maxR, c: maxC } });
+  return new Uint8Array(XLSX.write({ SheetNames: ['S'], Sheets: { S: ws } }, { type: 'array', bookType }));
+}
+
+/* ------------------------------------------------ P0：CSV 原样保留 */
+section('CSV 一律按文本读');
+{
+  const t = csvTable('Key,Date,Qty\n000123,2028-01-01,5\n1E5,2028/1/2,6\n12345678901234567890,1-Mar,7\n0x1F,TRUE,1e3\n');
+  eq('Key 原样', items(t), ['000123', '1E5', '12345678901234567890', '0x1F']);
+  eq('日期原样', t.rows.map((r) => r.v.Date), ['2028-01-01', '2028/1/2', '1-Mar', 'TRUE']);
+  eq('数量原样', t.rows.map((r) => r.v.Qty), ['5', '6', '7', '1e3']);
+  ok('数量列仍识别为数值', t.cols.find((c) => c.name === 'Qty').isNum);
+  eq('数值运算按文本解析', t.rows.map((r) => D.numOf(r, { name: 'Qty' })), [5, 6, 7, 1000]);
+  ok('CSV 无 Key 数值原值', t.rows.every((r) => r.kn === undefined));
+}
+
+section('CSV 解析细节（RFC 4180）');
+{
+  const p = (s) => D.parseCSV(s).rows;
+  eq('引号与转义', p('a,"b,c","d""e"\n'), [['a', 'b,c', 'd"e']]);
+  eq('引号内换行', p('a,"x\ny"\nb,c'), [['a', 'x\ny'], ['b', 'c']]);
+  eq('CRLF', p('a,b\r\nc,d\r\n'), [['a', 'b'], ['c', 'd']]);
+  eq('CR', p('a,b\rc,d'), [['a', 'b'], ['c', 'd']]);
+  eq('分号分隔（欧洲版 Excel）', p('Key;Desc\nA,1;x\n'), [['Key', 'Desc'], ['A,1', 'x']]);
+  eq('Tab 分隔', p('Key\tDesc\nA\tx'), [['Key', 'Desc'], ['A', 'x']]);
+  eq('sep= 指令', p('sep=;\nKey;D,x\n'), [['Key', 'D,x']]);
+  eq('末尾空字段', p('a,b,\n'), [['a', 'b', '']]);
+  eq('空行保留为空行', p('a\n\nb\n'), [['a'], [''], ['b']]);
+  eq('未闭合引号读到结尾', p('a,"bc'), [['a', 'bc']]);
+  eq('引号后的杂字符接上', p('"ab"c,d'), [['abc', 'd']]);
+  eq('字段中间的引号是普通字符', p('a"b,c'), [['a"b', 'c']]);
+  const wide = D.parseCSV(Array.from({ length: 300 }, (_, i) => 'c' + i).join(',') + '\n');
+  ok('超过 256 列截断并标记', wide.rows[0].length === 256 && wide.hit);
+  const many = D.parseCSV('k\n' + 'x\n'.repeat(1000), 100);
+  ok('单元格预算截断并标记', many.rows.length === 100 && many.hit, many.rows.length);
+  const huge = D.parseCSV('Key\n' + 'Z'.repeat(100000) + '\n');
+  ok('超长字段在解析阶段就被限长', huge.rows[1][0].length === 301, huge.rows[1][0].length);
+}
+
+section('文本编码');
+{
+  const gbk = new Uint8Array([0x4B, 0x65, 0x79, 0x0A, 0xD6, 0xD0, 0xCE, 0xC4, 0x0A]); // "Key\n中文\n"（GBK）
+  const z = D.readFile(gbk, XLSX, 'zh-CN');
+  eq('中文环境无 BOM 非 UTF-8 → GBK', [z.enc, z.grids[0].text[1][0]], ['gbk', '中文']);
+  const w = D.readFile(gbk, XLSX, 'en-US');
+  eq('其他环境 → Windows-1252', w.enc, 'windows-1252');
+  eq('UTF-8 无 BOM', D.decodeText(enc('Key\n中文'), 'en').text, 'Key\n中文');
+  eq('UTF-8 BOM 去掉 BOM', D.decodeText(new Uint8Array([0xEF, 0xBB, 0xBF, ...enc('Key')]), 'en').text, 'Key');
+  const u16 = new Uint8Array([0xFF, 0xFE, 0x4B, 0, 0x65, 0, 0x79, 0, 0x09, 0, 0x2D, 0x4E, 0x0A, 0]);
+  const t16 = D.buildTable(D.readFile(u16, XLSX, 'en').grids);
+  eq('UTF-16LE BOM（Excel「Unicode 文本」）', D.readFile(u16, XLSX, 'en').grids[0].text, [['Key', '中']]);
+  ok('UTF-16 仅表头无数据行', t16.rows.length === 0);
+  throws('含 NUL 的二进制拒绝', () => D.readFile(new Uint8Array([0x41, 0, 0x42]), XLSX, 'en'), /不是文本表格/);
+}
+
+/* ------------------------------------------------ P1：文件类型白名单 */
+section('文件类型白名单（进 SheetJS 之前）');
+{
+  const x = book({ A1: { t: 's', v: 'Key' }, A2: { t: 's', v: 'A' } });
+  eq('xlsx 放行', D.sniff(x), 'zip');
+  ok('xlsx 中央目录可读', D.zipNames(x).includes('[Content_Types].xml'));
+  eq('xls（OLE）放行', D.sniff(book({ A1: { t: 's', v: 'Key' } }, 'biff8')), 'ole');
+  throws('ODS 拒绝', () => D.sniff(book({ A1: { t: 's', v: 'Key' } }, 'ods')), /ODS/);
+  throws('HTML 表格拒绝', () => D.readFile(enc('<table><tr><td>Key</td></tr></table>'), XLSX, 'en'), /网页/);
+  throws('带空白前缀的 XML 拒绝', () => D.readFile(enc('\n  <?xml version="1.0"?><Workbook/>'), XLSX, 'en'), /XML/);
+  throws('损坏的 zip 拒绝', () => D.sniff(new Uint8Array([0x50, 0x4B, 0x03, 0x04, 1, 2, 3])), /损坏/);
+  // 伪装：xlsx 里再塞一个 Numbers 的标志文件 → SheetJS 会转去 Numbers 解析器，必须拒绝
+  {
+    const cfbZip = XLSX.CFB.utils.cfb_new();
+    const sheet = XLSX.read(x, { type: 'array' });
+    const parts = XLSX.CFB.read(x, { type: 'array' });
+    for (const name of XLSX.CFB.utils ? parts.FullPaths : []) {
+      const f = XLSX.CFB.find(parts, name);
+      if (f && f.type === 2) XLSX.CFB.utils.cfb_add(cfbZip, name.replace(/^Root Entry\//, ''), f.content);
+    }
+    XLSX.CFB.utils.cfb_add(cfbZip, 'Index/Document.iwa', new Uint8Array([1, 2, 3]));
+    const bad = new Uint8Array(XLSX.CFB.write(cfbZip, { fileType: 'zip', type: 'array' }));
+    ok('（构造的伪装文件确实是 zip）', D.zipNames(bad) && D.zipNames(bad).length > 3 && sheet);
+    throws('含 Index/Document.iwa 的 zip 拒绝', () => D.sniff(bad), /Numbers/);
+  }
+  {
+    const z = XLSX.CFB.utils.cfb_new();
+    XLSX.CFB.utils.cfb_add(z, 'hello.txt', enc('hi'));
+    throws('普通 zip 拒绝', () => D.sniff(new Uint8Array(XLSX.CFB.write(z, { fileType: 'zip', type: 'array' }))), /只支持/);
+  }
+}
+
+/* ------------------------------------------- P0：xlsx 取显示文本 */
+section('xlsx / xls 取显示文本');
+for (const bt of ['xlsx', 'biff8']) {
+  const u8 = book({
+    A1: { t: 's', v: 'Key' }, B1: { t: 's', v: 'Date' }, C1: { t: 's', v: 'Qty' }, D1: { t: 's', v: 'Flag' },
+    A2: { t: 'n', v: 123, z: '000000' }, B2: { t: 'n', v: 46753, z: 'yyyy-mm-dd' }, C2: { t: 'n', v: 1234.5, z: '#,##0.00' }, D2: { t: 'b', v: true },
+    A3: { t: 'n', v: 6901234567892 }, B3: { t: 'n', v: 46753, z: 'm/d/yy' }, C3: { t: 'n', v: 0.12, z: '0%' }, D3: { t: 'b', v: false },
+    A4: { t: 's', v: '  007  ' }, B4: { t: 's', v: 'n/a' }, C4: { t: 'n', v: 0.1 + 0.2 },
+    A5: { t: 'n', v: 12345678901234567890 },
+  }, bt);
+  const t = D.buildTable(D.readFile(u8, XLSX, 'en').grids);
+  eq(bt + ' Key：000000 格式 / 常规大整数 / 文本去空格 / 20 位数', items(t),
+     ['000123', '6901234567892', '007', '12345678901234567000']);
+  // m/d/yy 是 Excel 内置的 14 号「短日期」，在 Excel 里按系统区域显示，这里统一成 yyyy-mm-dd
+  eq(bt + ' 日期按显示文本，不是序列号', t.rows.map((r) => r.v.Date).slice(0, 2), ['2028-01-01', '2028-01-01']);
+  eq(bt + ' 数量按显示文本', t.rows.map((r) => r.v.Qty), ['1,234.50', '12%', '0.3', '']);
+  eq(bt + ' 数量另存原值', t.rows.map((r) => D.numOf(r, { name: 'Qty' })).slice(0, 3), [1234.5, 0.12, 0.30000000000000004]);
+  eq(bt + ' 布尔', t.rows.map((r) => r.v.Flag).slice(0, 2), ['TRUE', 'FALSE']);
+  ok(bt + ' 百分比列仍是数值列', t.cols.find((c) => c.name === 'Qty').isNum);
+  ok(bt + ' 日期列不是数值列', !t.cols.find((c) => c.name === 'Date').isNum);
+  eq(bt + ' Key 数值原值', D.numOf(t.rows[0], { isKey: true }), 123);
+}
+{
+  eq('cellText 常规整数用原值', D.cellText({ t: 'n', v: 123456789012, z: 'General', w: '1.23457E+11' }), { s: '123456789012', n: 123456789012 });
+  eq('cellText 常规小数用显示文本', D.cellText({ t: 'n', v: 0.30000000000000004, z: 'General', w: '0.3' }).s, '0.3');
+  eq('cellText 自定义格式用显示文本', D.cellText({ t: 'n', v: 5, z: '"No."000', w: 'No.005' }).s, 'No.005');
+  eq('cellText 极大数走显示文本', D.cellText({ t: 'n', v: 1e22, z: 'General', w: '1E+22' }).s, '1E+22');
+  eq('cellText 错误值', D.cellText({ t: 'e', v: 42, w: '#N/A' }).s, '#N/A');
+  eq('cellText 空', D.cellText(undefined).s, '');
+}
+
+section('日期单元格另存 YYYY-MM-DD（GS1 用，不受显示格式与时区影响）');
+{
+  // 46753 = 2028-01-01（1900 日期系统）
+  const fmts = ['yyyy-mm-dd', 'm/d/yy', 'yyyy"年"m"月"d"日"', 'd-mmm-yy', 'dddd, mmmm d, yyyy', 'yyyy/m/d h:mm'];
+  const cells = { A1: { t: 's', v: 'Key' } };
+  fmts.forEach((z, i) => {
+    cells[XLSX.utils.encode_cell({ r: 0, c: i + 1 })] = { t: 's', v: 'D' + i };
+    cells[XLSX.utils.encode_cell({ r: 1, c: i + 1 })] = { t: 'n', v: 46753.75, z };
+  });
+  cells.A2 = { t: 's', v: 'K1' };
+  for (const bt of ['xlsx', 'biff8']) {
+    const t = D.buildTable(D.readFile(book(cells, bt), XLSX, 'en').grids);
+    const r = t.rows[0];
+    eq(bt + ' 各种日期格式都另存同一个 ISO 日期', fmts.map((_, i) => r.dt && r.dt['D' + i]), fmts.map(() => '2028-01-01'));
+    eq(bt + ' 显示文本仍按单元格格式', [r.v.D0, r.v.D2], ['2028-01-01', '2028年1月1日']);
+    ok(bt + ' 日期不进数值原值', !r.n || Object.keys(r.n).length === 0, r.n);
+    ok(bt + ' 日期列不是数值列', t.cols.every((c) => !c.isNum));
+  }
+  eq('序列号 → ISO：2028-01-01', D.serialISO(46753), '2028-01-01');
+  eq('序列号 → ISO：1900-03-01（Excel 的 1900-02-29 之后）', D.serialISO(61), '1900-03-01');
+  eq('序列号 → ISO：1900-02-28', D.serialISO(59), '1900-02-28');
+  eq('序列号 → ISO：1900-01-01', D.serialISO(1), '1900-01-01');
+  eq('1904 日期系统：0 → 1904-01-01', D.serialISO(0, true), '1904-01-01');
+  eq('1904 日期系统：45291 → 2028-01-01', D.serialISO(45291, true), '2028-01-01');
+  {
+    const wb = { SheetNames: ['S'], Sheets: { S: { A1: { t: 's', v: 'Key' }, B1: { t: 's', v: 'Exp' },
+      A2: { t: 's', v: 'K' }, B2: { t: 'n', v: 45291, z: 'yyyy-mm-dd' }, '!ref': 'A1:B2' } },
+      Workbook: { WBProps: { date1904: true } } };
+    const u8 = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }));
+    const t = D.buildTable(D.readFile(u8, XLSX, 'en').grids);
+    eq('1904 日期系统的工作簿按 1904 换算', [t.rows[0].dt.Exp, t.rows[0].v.Exp], ['2028-01-01', '2028-01-01']);
+  }
+  {
+    const t = D.buildTable(D.readFile(book({ A1: { t: 's', v: 'Exp' }, B1: { t: 's', v: 'X' },
+      A2: { t: 'n', v: 46753, z: 'd-mmm-yy' }, B2: { t: 's', v: 'y' } }), XLSX, 'en').grids);
+    eq('Key 是日期时另存 kdt', [t.rows[0].item, t.rows[0].kdt], ['1-Jan-28', '2028-01-01']);
+  }
+  const c = csvTable('Key,Exp\nA,2028-01-01\n');
+  ok('CSV 不另存日期（原样文本即可）', c.rows[0].dt === undefined && c.rows[0].v.Exp === '2028-01-01');
+}
+
+section('逐行独立（数值 / 日期原值不串行）');
+{
+  const t = D.buildTable(D.readFile(book({
+    A1: { t: 's', v: 'Key' }, B1: { t: 's', v: 'Q' }, C1: { t: 's', v: 'E' },
+    A2: { t: 's', v: 'a' }, B2: { t: 'n', v: 1 }, C2: { t: 'n', v: 46753, z: 'yyyy-mm-dd' },
+    A3: { t: 's', v: 'b' },                       C3: { t: 's', v: 'n/a' },
+    A4: { t: 's', v: 'c' }, B4: { t: 'n', v: 3 },
+  }), XLSX, 'en').grids);
+  eq('数值原值逐行', t.rows.map((r) => r.n ? r.n.Q : null), [1, null, 3]);
+  eq('日期逐行', t.rows.map((r) => r.dt ? r.dt.E : null), ['2028-01-01', null, null]);
+}
+
+section('Key 表头原文');
+{
+  eq('别名识别时取表头原文', csvTable('标题\n商品条码,品名\n6901234567892,x\n').keyHeader, '商品条码');
+  eq('退回第 1 列时也有表头', csvTable('甲,乙\nA,1\n').keyHeader, '甲');
+}
+
+/* ------------------------------------------------ P0：Key 超长报错 */
+section('Key 超过 300 字符：标错，不截断出码');
+{
+  const a = 'A'.repeat(301), b = 'A'.repeat(300) + 'B';
+  const t = csvTable('Key,Desc\n' + a + ',x\n' + b + ',y\n' + 'A'.repeat(300) + ',z\nOK,w\n');
+  eq('超长行数', t.longKeys, 2);
+  ok('超长行带错误', t.rows[0].err && t.rows[1].err && !t.rows[2].err && !t.rows[3].err);
+  ok('正好 300 字符不算超长', t.rows[2].item.length === 300 && !t.rows[2].err);
+  ok('错误行的 item 只用于显示', t.rows[0].item.length === 300);
+  const x = D.buildTable(D.readFile(book({ A1: { t: 's', v: 'Key' }, A2: { t: 's', v: 'Q'.repeat(5000) } }), XLSX, 'en').grids);
+  ok('xlsx 同样标错', x.longKeys === 1 && x.rows[0].err);
+}
+
+/* ------------------------------------------------------ 表头与安全 */
+section('表头识别与原型污染');
+{
+  const t = csvTable('标题行\n\n物料号,品名,__proto__,constructor\nA1,螺丝,p,q\n');
+  eq('跳过标题行找到别名表头', items(t), ['A1']);
+  ok('品名默认勾选', t.cols.find((c) => c.name === '品名').isDesc);
+  ok('__proto__ 列名照常存取', t.rows[0].v['__proto__'] === 'p' && Object.getPrototypeOf(t.rows[0].v) === null);
+  ok('Object.prototype 未被污染', ({}).p === undefined && Object.prototype.q === undefined);
+  const f = csvTable('X,Y\nA,1\nB,2\n');
+  ok('认不出表头退回第 1 列', f.keyFallback && items(f).join() === 'A,B');
+  const h = csvTable('Key,' + 'H'.repeat(1000) + '\nA,1\n');
+  ok('超长表头截断到 300', h.cols[0].name.length === 300);
+}
+
+section('展开预算（所有 sheet 共用）');
+{
+  // 先正常写一个 50 个 sheet 的小文件，再把每个 sheet 的 <dimension> 改成 A1:XFD1048576
+  // （SheetJS 的写入器会真的去遍历声明范围，不能直接让它写）
+  const sheets = {}, names = [];
+  for (let i = 0; i < 50; i++) {
+    names.push('S' + i);
+    sheets['S' + i] = { A1: { t: 's', v: 'Key' }, A2: { t: 's', v: 'x' + i }, '!ref': 'A1:A2' };
+  }
+  const small = XLSX.write({ SheetNames: names, Sheets: sheets }, { type: 'array', bookType: 'xlsx' });
+  const zip = XLSX.CFB.read(new Uint8Array(small), { type: 'array' });
+  let patched = 0;
+  for (const p of zip.FullPaths) {
+    if (!/worksheets\/sheet\d+\.xml$/.test(p)) continue;
+    const f = XLSX.CFB.find(zip, p);
+    const xml = new TextDecoder().decode(f.content).replace(/<dimension ref="[^"]*"/, '<dimension ref="A1:XFD1048576"');
+    f.content = enc(xml); patched++;
+  }
+  const u8 = new Uint8Array(XLSX.CFB.write(zip, { fileType: 'zip', type: 'array' }));
+  const t0 = Date.now();
+  const r = D.readFile(u8, XLSX, 'en');
+  const cells = r.grids.reduce((s, g) => s + g.cells, 0);
+  ok('（构造成功：50 个 sheet 都声明了满额范围）', patched === 50 && r.grids.length >= 1, patched);
+  ok('声明 50 × 170 亿格也只展开预算内', cells <= D.MAXCELLS && r.truncated, cells);
+  ok('并且很快结束', Date.now() - t0 < 20000, Date.now() - t0);
+  const t = D.buildTable(r.grids);
+  ok('预算内的数据照常读出', t.rows.length >= 1 && t.rows[0].item === 'x0', t.rows.slice(0, 2));
+}
+
+console.log('\n---------------------------------------------');
+console.log(`通过 ${pass} 项，失败 ${fail} 项`);
+process.exit(fail ? 1 : 0);

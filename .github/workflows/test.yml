@@ -15,15 +15,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Actions are pinned to commit SHAs
+# 两个 job 的 name 是 main 规则集里的必需检查，改名前先改规则集
 jobs:
   codes:
     name: 码制自测 (Node)
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       with:
         node-version: '22'
+    - name: CSP 哈希 / README 指纹 / 零 HTML 写入 核对
+      run: node tools/check.mjs
     - name: Code 128 / DataMatrix 自测
       run: node test/codes.test.mjs
     - name: GS1 测试（与 qrbarcode 共用测试向量）
@@ -35,12 +40,22 @@ jobs:
         test -n "$src"
         curl -fsSL "https://raw.githubusercontent.com/foodsaid/qrbarcode/${src}/tests/gs1_vectors.json" -o upstream.json
         cmp upstream.json test/gs1_vectors.json
+    - name: 数据解析自测（CSV / Excel 取值、文件白名单、上限）
+      run: node test/data.test.mjs
+    - name: 真实浏览器冒烟（只靠 CSP 哈希放行，脚本能否跑起来）
+      run: |
+        dom=$(google-chrome --headless=new --disable-gpu --no-sandbox --dump-dom "file://$GITHUB_WORKSPACE/index.html")
+        echo "$dom" | grep -q 'class=" top"' || { echo "::error::防嵌入检测脚本没有运行（CSP 哈希不一致？）"; exit 1; }
+        echo "$dom" | grep -q '<div class="empty">' || { echo "::error::应用逻辑没有运行（CSP 哈希不一致？）"; exit 1; }
+        echo "页面在 CSP 下正常启动"
 
   crosscheck:
     name: zxing-cpp 交叉解码
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       with:
         node-version: '22'

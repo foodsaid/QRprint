@@ -14,9 +14,12 @@
      require-trusted-types-for：本页不存在任何 innerHTML/outerHTML 写入，开启后
      即使将来误加一处把单元格内容当 HTML 写入的代码，也会被浏览器直接拦下。 -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src 'none'; require-trusted-types-for 'script'">
+      content="default-src 'none'; script-src 'sha256-sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=' 'sha256-qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=' 'sha256-SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=' 'sha256-R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=' 'sha256-1UBUaEfyKM75uZu3LqUU9AuMrrR9a8Or+lZgf1P0L0Y=' 'sha256-BfQKCTv/VXzXJ/QRJUzDo4lTWBDLUqWlrnWXaWDntwo='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src 'none'; require-trusted-types-for 'script'">
 <meta name="referrer" content="no-referrer">
 <title>QRprint · Excel 批量二维码标签打印</title>
+<!-- 防点击劫持：frame-ancestors 写在 <meta> 里不生效、GitHub Pages 又不能设响应头，
+     所以只在顶层窗口里才显示界面；被嵌进 iframe（含禁用脚本的沙箱 iframe）时只露出提示。 -->
+<script>if(window.top===window.self)document.documentElement.className+=" top";</script>
 <style>
 /* =====================================================================
    QRprint — 界面样式（单文件内联）
@@ -485,6 +488,11 @@ select:disabled, input:disabled, textarea:disabled{
   .drop{ padding:20px 12px; }
 }
 
+/* 防点击劫持（见 <head> 里的说明）：不是顶层窗口就不显示界面 */
+html:not(.top) .app{ display:none !important; }
+.framed{ display:none; max-width:32em; margin:15vh auto; padding:0 20px; line-height:1.7; }
+html:not(.top) .framed{ display:block; }
+
 /* =====================================================================
    ↓↓↓ 标签排版引擎 —— 尺寸与「应用逻辑」中的计算一一对应 ↓↓↓
    ===================================================================== */
@@ -554,6 +562,10 @@ select:disabled, input:disabled, textarea:disabled{
 <style id="pageStyle">@page{ size:A4; margin:8mm; }</style>
 </head>
 <body>
+
+<div class="framed no-print" role="alert">
+  QRprint 不能嵌在其他网页里使用（防止点击劫持）。请<a id="framedLink" href="#" target="_blank" rel="noopener noreferrer">在新标签页中直接打开</a>。
+</div>
 
 <div class="app" id="app">
 
@@ -3731,53 +3743,292 @@ var QRPCodes = (function(){
 })();
 </script>
 
-<!-- ===== 应用逻辑 ===== -->
+<!-- ===== 数据解析模块：文件识别 + CSV / Excel 取值（本项目实现）===== -->
 <script>
 /* =====================================================================
-   QRprint — 应用逻辑（单文件内联）
+   QRPData — 文件识别与表格解析（本项目实现，不碰 DOM）
    ---------------------------------------------------------------------
-   全程在浏览器内运行：表格解析（SheetJS）、二维码（qrcode.js）、
-   Code 128 与 DataMatrix（QRPCodes）都是内联依赖，
-   页面用 CSP 禁止了一切网络请求，数据不上传、不落盘。
+   把「字节 → 行数据」这一段从应用逻辑里独立出来，便于在 Node 里直接测试
+   （test/data.test.mjs 从本页抠出这一段与 SheetJS 一起跑）。
 
-   术语：Key = 码图内容，也是标签上必定显示的第一行；其余列均为可选字段。
-
-   排版计算（renderA4 / renderLabels）与上方样式表中的
-   .a4page / .grid / .cell 规则一一对应，改动会直接影响出纸尺寸。
+   核心原则：码里的内容必须和用户在表格里看到的一模一样。
+   · CSV 一律按文本读，不做任何类型推断（000123、1E5、20 位编号、日期原样保留）。
+     CSV 不经过 SheetJS：SheetJS 会按内容自动识别 HTML / SYLK / DIF 等格式，
+     这里用自己的 RFC 4180 解析器，只认 CSV / TSV。
+   · xlsx / xls 取单元格的显示文本（Excel 里看到的样子）：
+     设了 000000 格式的 123 → "000123"，日期 → "2028-01-01" 而不是序列号 46753。
+     例外：「常规」格式的整数用原值，否则 6901234567892 会被缩写成 6.90123E+12。
+     数值另存一份原值，供筛选与合计使用；日期另存一份 YYYY-MM-DD（GS1 用，
+     不受单元格日期格式影响，也不受时区影响）。
+   · 进 SheetJS 之前先看文件头：只放行 xlsx/xlsm/xlsb（zip）与 xls（OLE），
+     ODS、Numbers 等其它格式的解析器一律不碰。
+   · Key 超过 MAXTEXT 不再静默截断，而是标成错误行，不出码。
    ===================================================================== */
-(function(){
+var QRPData = (function(){
   "use strict";
 
-  var $ = function(id){ return document.getElementById(id); };
-
-  var MAXPREVIEW = 2000;          // 预览渲染上限（打印时可选择渲染全部）
-  var MAXROWS    = 200000;        // 单次最多解析行数，防止超大文件把浏览器卡死
-  var MAXFILE    = 60*1024*1024;  // 单个文件大小上限 60MB
-  var MAXCACHE   = 8000;          // 码图缓存上限，防止内存无限增长
-  var MAXTEXT    = 300;           // 单格文本最大字符数，防止异常长内容撑破版面
-  var MAXCOLS    = 256;           // 单表最多处理多少列
-  var MAXCELLS   = 3000000;       // 整个工作簿（所有 sheet 合计）最多展开多少个单元格（见 clampRange）
-  var MAXFIELDS  = 6;             // 标签上最多显示几个可选字段（再多就挤不下了）
-  var CHIPVIS    = 8;             // 字段胶囊默认露出几个，其余折叠
-  var MAXENUM    = 300;           // 超过这么多不同取值就不当枚举列
-  var MINBAR     = 0.19;          // Code128 最窄条宽警戒线（mm），低于此扫描仪容易读不到
-  var QR_EC = "M", QR_TYPE = 0;
-  // 二维码一律按 UTF-8 编码：qrcode.js 默认只取每个字符的低 8 位，中文会变成乱码；
-  // 纯 ASCII 内容两种编码字节完全相同。Latin-1 单字节也不可取：qrcode.js 不写 ECI，
-  // 扫码器得靠猜字符集，°、±、µ、× 等常被猜成日文，UTF-8 则能被可靠识别
-  qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
-
-  var PW = 194, PH = 281;         // A4 去掉 8mm 页边距后的可用区域（mm）
+  var MAXROWS  = 200000;   // 最多读入多少条数据行
+  var MAXTEXT  = 300;      // 单格文本最大字符数（Key 超过则该行标错，不出码）
+  var MAXCOLS  = 256;      // 单表最多处理多少列
+  var MAXCELLS = 3000000;  // 整个文件（所有 sheet 合计）最多展开多少个单元格
+  var MAXENUM  = 300;      // 超过这么多不同取值就不当枚举列
+  var HDRSCAN  = 30;       // 表头最多往下找几行
 
   // 所有以外部数据为键的字典一律使用无原型对象，杜绝 __proto__ / constructor 原型污染
   function dict(){ return Object.create(null); }
 
+  function clip(s){ s = String(s==null?"":s); return s.length>MAXTEXT ? s.slice(0,MAXTEXT) : s; }
+
+  // 严格数字：整串必须是数字才算。用 parseFloat 会把 "0303000001-00" 认成 303000001，
+  // 于是把编号类的 Key 误判成数值列。千分位逗号允许。
+  var NUMRE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+  function toNum(v){
+    if(typeof v === "number") return v;
+    if(v==null) return NaN;
+    var s = String(v).trim().replace(/,/g,"");
+    if(s === "" || !NUMRE.test(s)) return NaN;
+    return parseFloat(s);
+  }
+
+  /* ---------------------------------------------------------- 文件识别 */
+  // 读 zip 中央目录里的文件名（只读目录，不解压）。不是合法 zip 返回 null
+  function zipNames(u8){
+    var n = u8.length, i, eocd = -1;
+    function u16(p){ return u8[p] | (u8[p+1] << 8); }
+    function u32(p){ return (u8[p] | (u8[p+1] << 8) | (u8[p+2] << 16)) + u8[p+3] * 16777216; }
+    for(i = n - 22; i >= 0 && i >= n - 22 - 65535; i--){
+      if(u8[i]===0x50 && u8[i+1]===0x4B && u8[i+2]===0x05 && u8[i+3]===0x06){ eocd = i; break; }
+    }
+    if(eocd < 0) return null;
+    var count = u16(eocd + 10), off = u32(eocd + 16);
+    if(count === 0xFFFF || off === 0xFFFFFFFF){            // zip64
+      var loc = eocd - 20;
+      if(loc < 0 || u32(loc) !== 0x07064B50) return null;
+      var z = u32(loc + 8);
+      if(z + 56 > n || u32(z) !== 0x06064B50) return null;
+      count = u32(z + 32); off = u32(z + 48);
+    }
+    var names = [], p = off;
+    for(i = 0; i < count && i < 100000; i++){
+      if(p + 46 > n || u32(p) !== 0x02014B50) return null;
+      var ln = u16(p + 28), le = u16(p + 30), lc = u16(p + 32);
+      if(p + 46 + ln > n) return null;
+      var s = "";
+      for(var k = 0; k < ln; k++) s += String.fromCharCode(u8[p + 46 + k]);
+      names.push(s);
+      p += 46 + ln + le + lc;
+    }
+    return names;
+  }
+
+  // 这些条目会让 SheetJS 转去 ODS / Numbers 等解析器（与其 parse_zip 的判断一致）
+  var ZIP_DENY = ["meta-inf/manifest.xml", "objectdata.xml", "index/document.iwa", "index.zip"];
+
+  // 返回 "zip" | "ole" | "text"；其它情况抛出可直接展示给用户的错误
+  function sniff(u8){
+    if(u8.length >= 4 && u8[0]===0x50 && u8[1]===0x4B && u8[2]===0x03 && u8[3]===0x04){
+      var names = zipNames(u8);
+      if(!names) throw new Error("压缩包已损坏，无法读取");
+      var low = names.map(function(s){ return s.toLowerCase().replace(/^\//, ""); });
+      var deny = low.some(function(s){ return ZIP_DENY.indexOf(s) >= 0; });
+      var ooxml = low.indexOf("[content_types].xml") >= 0 &&
+                  low.some(function(s){ return s.slice(0,3) === "xl/"; });
+      if(deny || !ooxml) throw new Error("只支持 Excel 的 .xlsx / .xls 与 .csv（不支持 ODS、Numbers 等格式，可先在原软件里另存为 xlsx）");
+      return "zip";
+    }
+    if(u8.length >= 8 && u8[0]===0xD0 && u8[1]===0xCF && u8[2]===0x11 && u8[3]===0xE0 &&
+       u8[4]===0xA1 && u8[5]===0xB1 && u8[6]===0x1A && u8[7]===0xE1) return "ole";
+    return "text";
+  }
+
+  // 有 BOM 按 BOM；没有时先按 UTF-8 严格解码，不是 UTF-8 再按本地编码——
+  // 中文环境用 GBK（中文版 Excel 另存「CSV（逗号分隔）」的编码），否则用 Windows-1252。
+  function decodeText(u8, lang){
+    var enc;
+    if(u8[0]===0xEF && u8[1]===0xBB && u8[2]===0xBF) enc = "utf-8";
+    else if(u8[0]===0xFF && u8[1]===0xFE) enc = "utf-16le";
+    else if(u8[0]===0xFE && u8[1]===0xFF) enc = "utf-16be";
+    var text;
+    if(enc){ text = new TextDecoder(enc).decode(u8); enc = ""; }   // 有 BOM 不必提示编码
+    else{
+      try{ text = new TextDecoder("utf-8", {fatal:true}).decode(u8); enc = "utf-8"; }
+      catch(err){
+        enc = /^zh/i.test(lang || "") ? "gbk" : "windows-1252";
+        text = new TextDecoder(enc).decode(u8);
+      }
+    }
+    if(text.indexOf("\u0000") >= 0) throw new Error("不是文本表格，也不是 Excel 文件");
+    if(/^\s*</.test(text)) throw new Error("这是网页或 XML 文件，不是 CSV。请在 Excel 里另存为 xlsx 或 csv 再试");
+    return { text: text, enc: enc };
+  }
+
+  /* --------------------------------------------------------- CSV 解析 */
+  // RFC 4180：双引号包裹、"" 转义、字段内可换行。分隔符自动识别（, ; Tab |），
+  // 也认 Excel 的首行 sep=; 指令。所有值一律是字符串，不做类型推断。
+  // 返回 { rows: [[字符串]], hit: 是否因上限被截断 }
+  function parseCSV(text, budget){
+    if(budget == null) budget = MAXCELLS;
+    var i = 0, n = text.length, delim = null, hit = false;
+    var m = /^sep=(.)\r?\n/i.exec(text.slice(0, 8));
+    if(m){ delim = m[1]; i = m[0].length; }
+    if(!delim){
+      // 看第一条记录（引号外）里哪种分隔符最多
+      var cnt = { ",":0, ";":0, "\t":0, "|":0 }, q = false;
+      for(var j = i; j < n && j < i + 65536; j++){
+        var ch = text[j];
+        if(ch === '"') q = !q;
+        else if(!q && (ch === "\n" || ch === "\r")) break;
+        else if(!q && cnt[ch] !== undefined) cnt[ch]++;
+      }
+      delim = ",";
+      [";", "\t", "|"].forEach(function(d){ if(cnt[d] > cnt[delim]) delim = d; });
+    }
+    var rows = [], row = [], cells = 0, maxRows = MAXROWS + HDRSCAN + 1;
+    function endField(s){
+      if(row.length < MAXCOLS) row.push(clipLoose(s));
+      else hit = true;
+    }
+    function endRow(){
+      rows.push(row); cells += Math.max(1, row.length); row = [];
+      if(rows.length >= maxRows || cells >= budget){ hit = hit || i < n; return false; }
+      return true;
+    }
+    while(i < n){
+      var s;
+      if(text[i] === '"'){
+        var buf = [], st = ++i;
+        for(;;){
+          var e = text.indexOf('"', i);
+          if(e < 0){ buf.push(text.slice(st)); i = n; break; }
+          if(text[e+1] === '"'){ buf.push(text.slice(st, e + 1)); i = st = e + 2; continue; }
+          buf.push(text.slice(st, e)); i = e + 1; break;
+        }
+        s = buf.join("");
+        // 收尾引号后到分隔符之间的杂字符原样接上（不规范但常见）
+        var t0 = i;
+        while(i < n && text[i] !== delim && text[i] !== "\n" && text[i] !== "\r") i++;
+        if(i > t0) s += text.slice(t0, i);
+      }else{
+        var t1 = i;
+        while(i < n && text[i] !== delim && text[i] !== "\n" && text[i] !== "\r") i++;
+        s = text.slice(t1, i);
+      }
+      endField(s);
+      if(i >= n) break;
+      if(text[i] === delim){ i++; if(i >= n) endField(""); continue; }
+      if(text[i] === "\r" && text[i+1] === "\n") i++;
+      i++;
+      if(!endRow()) return { rows: rows, hit: hit };
+    }
+    if(row.length) rows.push(row);
+    return { rows: rows, hit: hit };
+  }
+  // 解析阶段只防极端长度（留出余量，好让 Key 超长能被识别出来）；正式截断在 buildTable
+  function clipLoose(s){ return s.length > MAXTEXT + 1 ? s.slice(0, MAXTEXT + 1) : s; }
+
+  /* ------------------------------------------------ xlsx / xls 单元格取值 */
+  // Excel 日期序列号 → YYYY-MM-DD。直接按 UTC 算，与浏览器时区无关；
+  // 1900 日期系统里序列号 60 是并不存在的 1900-02-29（Excel 沿袭 Lotus 的错误），之前的要少算一天
+  function serialISO(v, date1904){
+    var days = Math.floor(v) + (date1904 ? 1462 : 0);
+    var base = (!date1904 && days < 61) ? Date.UTC(1899, 11, 31) : Date.UTC(1899, 11, 30);
+    var t = new Date(base + days * 86400000);
+    return isNaN(t) ? "" : t.toISOString().slice(0, 10);
+  }
+
+  // 返回 { s: 显示文本, n: 数值原值（仅数字单元格）, d: YYYY-MM-DD（仅日期单元格）}
+  // isDate(z) 判断数字格式是不是日期格式（由调用方传入 SheetJS 的 SSF.is_date）
+  function cellText(c, isDate, date1904){
+    if(!c || c.t === "z") return { s: "" };
+    if(c.t === "n"){
+      var v = c.v, z = c.z;
+      if(typeof z === "string" && isDate && isDate(z)){
+        // 日期：显示文本按单元格格式（内置短日期统一成 yyyy-mm-dd），不算数值
+        return { s: c.w != null ? String(c.w) : serialISO(v, date1904), d: serialISO(v, date1904) };
+      }
+      var general = (z == null || z === "General" || z === 0);
+      // 常规格式的整数：Excel 的显示会被列宽影响，SheetJS 会缩写成 1.23457E+11，
+      // 而条码/编号要的是完整数字
+      if(general && Number.isInteger(v) && Math.abs(v) < 1e21) return { s: String(v), n: v };
+      return { s: c.w != null ? String(c.w) : String(v), n: v };
+    }
+    if(c.t === "d"){                                   // 只在 cellDates 打开时出现，这里不开，留作兜底
+      var dd = c.v instanceof Date ? c.v : new Date(c.v);
+      var iso = isNaN(dd) ? "" : dd.toISOString().slice(0, 10);
+      return { s: c.w != null ? String(c.w) : (iso || String(c.v)), d: iso || undefined };
+    }
+    if(c.t === "b") return { s: c.w != null ? String(c.w) : (c.v ? "TRUE" : "FALSE") };
+    if(c.t === "e") return { s: c.w != null ? String(c.w) : "#ERR" };
+    return { s: c.v == null ? "" : String(c.v) };
+  }
+
+  // !ref 声明的矩形跟真正有几个单元格无关：几 KB 的 xlsx 可以声明 A1:XFD1048576（170 亿格）。
+  // 先把范围夹到预算之内再展开。预算由所有 sheet 共用，几 KB 塞几百个 sheet 也放大不了。
+  // 返回 { text:[[字符串]], num:[稀疏数值行|undefined], dat:[稀疏日期行|undefined], cells, hit }；
+  // 无可展开范围返回 null
+  function sheetGrid(ws, budget, XLSX, date1904){
+    if(!ws || !ws["!ref"] || budget <= 0) return null;
+    var r;
+    try{ r = XLSX.utils.decode_range(ws["!ref"]); }catch(e){ return null; }
+    var nc = r.e.c - r.s.c + 1, nr = r.e.r - r.s.r + 1;
+    if(!(nc > 0) || !(nr > 0)) return null;
+    var hit = false;
+    if(nc > MAXCOLS){ nc = MAXCOLS; hit = true; }
+    if(nc > budget){ nc = budget; hit = true; }     // 剩余预算不够一整行：预算是硬上限
+    var maxRows = Math.min(Math.floor(budget / nc), MAXROWS + HDRSCAN + 1);
+    if(nr > maxRows){ nr = maxRows; hit = true; }
+    var dense = ws["!data"], colName = [], text = [], num = [], dat = [];
+    var isDate = XLSX.SSF && XLSX.SSF.is_date;
+    for(var c = 0; c < nc; c++) colName.push(XLSX.utils.encode_col(r.s.c + c));
+    for(var y = 0; y < nr; y++){
+      var R = r.s.r + y, tr = new Array(nc), nrow, drow;
+      for(c = 0; c < nc; c++){
+        var cell = dense ? (dense[R] && dense[R][r.s.c + c]) : ws[colName[c] + (R + 1)];
+        var ct = cellText(cell, isDate, date1904);
+        tr[c] = clipLoose(ct.s.trim());
+        if(ct.n !== undefined){ (nrow || (nrow = []))[c] = ct.n; }
+        if(ct.d){ (drow || (drow = []))[c] = ct.d; }
+      }
+      text.push(tr); num.push(nrow); dat.push(drow);
+      nrow = drow = undefined;               // var 在循环里不会重新初始化，必须手动清空
+    }
+    return { text: text, num: num, dat: dat, cells: nc * nr, hit: hit };
+  }
+
+  // XLSX.read 的选项：不解析公式/HTML/样式/宏；保留数字格式；日期按 yyyy-mm-dd 显示
+  var READOPTS = { type:"array", cellFormula:false, cellHTML:false, cellStyles:false, bookVBA:false,
+                   cellNF:true, cellDates:false, dateNF:"yyyy-mm-dd" };
+
+  // 字节 → { grids:[{text,num}], enc, truncated }
+  function readFile(u8, XLSX, lang){
+    var kind = sniff(u8), grids = [], truncated = false, budget = MAXCELLS;
+    if(kind === "text"){
+      var dt = decodeText(u8, lang);
+      var p = parseCSV(dt.text, budget);
+      return { grids: [{ text: p.rows, num: [], dat: [] }], enc: dt.enc, truncated: p.hit };
+    }
+    var opts = {}; for(var k in READOPTS) opts[k] = READOPTS[k];
+    var wb = XLSX.read(u8, opts);
+    var date1904 = !!(wb.Workbook && wb.Workbook.WBProps && wb.Workbook.WBProps.date1904);
+    for(var i = 0; i < wb.SheetNames.length; i++){
+      var ws = wb.Sheets[wb.SheetNames[i]];
+      if(!ws || !ws["!ref"]) continue;                // 空 sheet，不占预算
+      if(budget <= 0){ truncated = true; break; }
+      var g = sheetGrid(ws, budget, XLSX, date1904);
+      if(!g) continue;
+      if(g.hit) truncated = true;
+      budget -= g.cells;
+      grids.push(g);
+    }
+    return { grids: grids, enc: "", truncated: truncated };
+  }
+
+  /* --------------------------------------------------- 表头识别与建表 */
+  function norm(s){ return String(s==null?"":s).toLowerCase().replace(/[\s._\-()（）]/g,""); }
+
   // 表头别名（大小写/空格/点/下划线/括号 无关）
-  //   key  —— 码图内容列，必需；认不出时退回第 1 列
+  //   item —— 码图内容列，必需；认不出时退回第 1 列
   //   desc —— 默认勾选的描述列（只是个默认勾选，用户随时可改）
-  // 仓库、库存都不再特殊对待：
-  //   仓库 → 已被通用的「枚举筛选」覆盖；
-  //   库存 → 改成用户自己在「合计字段」里选，不再按表头名字硬猜要不要求和。
   var ALIAS = {
     item : ["key","itemno","itemcode","itemnumber","itemid","code","id","no","number",
             "barcode","sn","serialno","partno","partnumber",
@@ -3787,213 +4038,9 @@ var QRPCodes = (function(){
             "物料描述","描述","品名","物料名称","名称","标题","说明"]
   };
 
-  var cols = [];        // [{name, isDesc, isEnum, isNum, values[]}] 除 Key 外的全部列
-  var keyCol = null;    // Key 列自身的统计
-  var keyHeader = "";   // Key 列的表头原文（GS1 自动识别 GTIN 列时用）
-  var rawRows = [];     // [{item, v:{列名:值}}]  聚合后的组还会多一个 sum
-  var truncated = false;
-  var keyFallback = false;
-  var fullRender = false;
-  var chipsExpanded = false;
-
-  function norm(s){ return String(s==null?"":s).toLowerCase().replace(/[\s._\-()（）]/g,""); }
-  function cellv(row, idx){
-    if(idx===undefined || row[idx]===undefined || row[idx]===null) return "";
-    var v = row[idx];
-    return (typeof v==="number") ? v : String(v).trim();
-  }
-  // 严格数字：整串必须是数字才算。用 parseFloat 会把 "0303000001-00" 认成 303000001，
-  // 于是把编号类的 Key 误判成数值列。
-  var NUMRE = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
-  function toNum(v){
-    if(v==null) return NaN;
-    var s = String(v).trim().replace(/,/g,"");
-    if(s === "" || !NUMRE.test(s)) return NaN;
-    return parseFloat(s);
-  }
-  function num(v){ var n = toNum(v); return isNaN(n)?0:n; }
-  function fmtQty(n){ return Math.abs(n)>=1e9 ? String(n) : String(Math.round(n*1000)/1000); }
-  function clip(s){ s = String(s==null?"":s); return s.length>MAXTEXT ? s.slice(0,MAXTEXT) : s; }
-  function radio(name){
-    var el = document.querySelector('input[name="'+name+'"]:checked');
-    return el ? el.value : "";
-  }
-
-  /* ------------------------------------------------------------ 读取表格 */
-  // xlsx/xls 与带 BOM 的文件原样交给 SheetJS。其余文本（CSV 等）SheetJS 会按单字节读，
-  // 无 BOM 的 UTF-8 中文因此变成乱码：先按 UTF-8 严格解码，不是 UTF-8 再按本地编码——
-  // 中文环境用 GBK（中文版 Excel 另存「CSV（逗号分隔）」的编码），否则用 Windows-1252
-  // （西文 Excel 的编码，也是 SheetJS 原来的默认值）。返回 { wb, enc }
-  function readBook(buf){
-    var u8 = new Uint8Array(buf),
-        opts = {cellFormula:false, cellHTML:false, cellStyles:false, bookVBA:false};
-    var zip = u8[0] === 0x50 && u8[1] === 0x4B,
-        ole = u8[0] === 0xD0 && u8[1] === 0xCF,
-        bom = (u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) ||
-              (u8[0] === 0xFF && u8[1] === 0xFE) || (u8[0] === 0xFE && u8[1] === 0xFF);
-    if(zip || ole || bom){ opts.type = "array"; return { wb: XLSX.read(u8, opts), enc: "" }; }
-    var text, enc = "utf-8";
-    try{ text = new TextDecoder("utf-8", {fatal:true}).decode(u8); }
-    catch(err){
-      enc = /^zh/i.test(navigator.language || "") ? "gbk" : "windows-1252";
-      text = new TextDecoder(enc).decode(u8);
-    }
-    opts.type = "string";
-    return { wb: XLSX.read(text, opts), enc: enc };
-  }
-
-  $("file").addEventListener("change", function(e){
-    var f = e.target.files[0]; if(!f) return;
-    showFileName(f.name);
-    if(f.size > MAXFILE){
-      setStatus("文件过大（>"+Math.round(MAXFILE/1048576)+"MB），已拒绝读取", "err"); return;
-    }
-    setStatus("正在解析…", "");
-    var reader = new FileReader();
-    reader.onerror = function(){ setStatus("读取失败：无法访问该文件", "err"); };
-    reader.onload = function(ev){
-      try{
-        // 关闭公式/HTML 解析，只取值，减少解析面（见 readBook）
-        var book = readBook(ev.target.result);
-        parseWorkbook(book.wb);
-        if(rawRows.length===0) throw new Error("没有解析到任何数据行");
-        setStatus("已读取 " + rawRows.length + " 行" +
-                  (book.enc === "gbk" ? "（按 GBK 编码读取）" : "") +
-                  (keyFallback ? "（未识别到 Key 列，已用第 1 列）" : "") +
-                  (truncated ? "（表格过大，已按上限截断）" : ""),
-                  (truncated || keyFallback) ? "warn" : "ok");
-        chipsExpanded = false;
-        buildFieldBox();
-        buildGS1Map();
-        buildFilterUI();
-        updateCharTip();
-        closeDrawer();
-        resetZoom();
-        render();
-      }catch(err){ setStatus("解析失败：" + err.message, "err"); }
-    };
-    reader.readAsArrayBuffer(f);
-  });
-
-  // 边解析边统计每列的「非空数 / 数字数 / 不同取值」，用于后面判断列类型
-  function newStat(){ return { nonEmpty:0, numeric:0, dv:dict(), dvN:0, dvOver:false }; }
-  function feedStat(st, val){
-    var s = String(val);
-    if(s === "") return;
-    st.nonEmpty++;
-    if(!isNaN(toNum(s))) st.numeric++;
-    if(!st.dvOver && st.dv[s] === undefined){
-      if(st.dvN >= MAXENUM){ st.dvOver = true; st.dv = dict(); }
-      else { st.dv[s] = 1; st.dvN++; }
-    }
-  }
-  function finishStat(st){
-    var vals = [];
-    if(!st.dvOver) for(var k in st.dv) vals.push(k);
-    vals.sort(function(a,b){
-      var na = toNum(a), nb = toNum(b);
-      if(!isNaN(na) && !isNaN(nb)) return na - nb;
-      return a < b ? -1 : (a > b ? 1 : 0);
-    });
-    return {
-      // 枚举列：至少 2 种取值、有限、且确实有重复（只有 1 种取值的列筛了也没意义）
-      isEnum: !st.dvOver && st.dvN >= 2 && st.dvN < st.nonEmpty,
-      // 数值列：非空值里八成以上能当数字
-      isNum:  st.nonEmpty > 0 && st.numeric / st.nonEmpty >= 0.8,
-      values: vals,
-      nonEmpty: st.nonEmpty
-    };
-  }
-
-  // sheet_to_json 会按 !ref 声明的矩形整个铺开，跟真正有几个单元格无关。
-  // 一个几 KB 的 xlsx 可以声明 A1:XFD1048576（170 亿格），足以把标签页拖死，
-  // 所以展开前先把范围夹到预算之内。这是纯防御性裁剪，正常文件不会被触碰。
-  // 预算必须是整个工作簿共用的：只按单表限额的话，几 KB 的文件塞几百个 sheet、
-  // 每个都声明满额范围，照样能让展开量成百倍放大。
-  // 返回 { cells: 夹完后要展开的格数, hit: 是否被裁剪 }；没有可展开的范围时返回 null。
-  function clampRange(ws, budget){
-    if(!ws || !ws["!ref"]) return null;
-    var r;
-    try{ r = XLSX.utils.decode_range(ws["!ref"]); }catch(e){ return null; }
-    var cols_ = r.e.c - r.s.c + 1, rows_ = r.e.r - r.s.r + 1;
-    if(!(cols_ > 0) || !(rows_ > 0)) return null;
-    var hit = false;
-    if(cols_ > MAXCOLS){ r.e.c = r.s.c + MAXCOLS - 1; cols_ = MAXCOLS; hit = true; }
-    var maxRows = Math.max(1, Math.floor(budget / cols_));
-    if(rows_ > maxRows){ r.e.r = r.s.r + maxRows - 1; rows_ = maxRows; hit = true; }
-    if(hit) ws["!ref"] = XLSX.utils.encode_range(r);
-    return { cells: cols_ * rows_, hit: hit };
-  }
-
-  function parseWorkbook(wb){
-    cols = []; rawRows = []; keyHeader = "";
-    var seen = dict(), stats = dict(), keyStat = newStat();
-    truncated = false; keyFallback = false;
-    var budget = MAXCELLS;                    // 所有 sheet 共用的展开预算
-
-    wb.SheetNames.forEach(function(sn){
-      if(rawRows.length >= MAXROWS){ truncated = true; return; }
-      var ws = wb.Sheets[sn];
-      if(!ws || !ws["!ref"]) return;          // 空 sheet，不占预算
-      if(budget <= 0){ truncated = true; return; }
-      var cr = clampRange(ws, budget);
-      if(!cr) return;
-      if(cr.hit) truncated = true;
-      budget -= cr.cells;
-      var aoa = XLSX.utils.sheet_to_json(ws, {header:1, defval:""});
-      var info = locateHeader(aoa); if(!info) return;
-      if(info.fallback) keyFallback = true;
-      var cm = info.colMap, hdr = aoa[info.headerRow] || [];
-      if(keyHeader === "") keyHeader = clip(String(hdr[cm.item] == null ? "" : hdr[cm.item]).trim());
-
-      var idxList = [];                       // [[列号, 列名]]
-      for(var c=0;c<hdr.length;c++){
-        if(c === cm.item) continue;
-        // 表头同样要截断：恶意文件可以放一个几 MB 的列名把界面撑爆
-        var name = clip(String(hdr[c]).trim()) || ("列"+(c+1));
-        idxList.push([c, name]);
-        if(!seen[name]){
-          seen[name]=1;
-          stats[name] = newStat();
-          cols.push({name:name, isDesc:(c===cm.desc)});
-        }
-      }
-
-      for(var r=info.headerRow+1; r<aoa.length; r++){
-        if(rawRows.length >= MAXROWS){ truncated = true; break; }
-        var row = aoa[r]; if(!row) continue;
-        var item = clip(String(cellv(row, cm.item)).trim());
-        if(item==="") continue;
-        feedStat(keyStat, item);
-        var v = dict();
-        idxList.forEach(function(p){
-          var val = cellv(row, p[0]);
-          var s = clip((typeof val==="number") ? String(val) : val);
-          v[p[1]] = s;
-          if(stats[p[1]]) feedStat(stats[p[1]], s);
-        });
-        rawRows.push({ item:item, v:v });
-      }
-    });
-
-    cols.forEach(function(o){
-      var f = finishStat(stats[o.name] || newStat());
-      o.isEnum = f.isEnum; o.isNum = f.isNum; o.values = f.values; o.nonEmpty = f.nonEmpty;
-    });
-    // 整列都是空的（导出表里常见的占位列，如 abc / de / af）就别占地方了
-    cols = cols.filter(function(o){ return o.nonEmpty > 0; });
-    var kf = finishStat(keyStat);
-    keyCol = { name:"Key", isKey:true,
-               isEnum:kf.isEnum, isNum:kf.isNum, values:kf.values };
-  }
-
-  // 「合计字段」完全由用户选，不再按表头名字硬猜。返回列名或 ""。
-  function sumColName(){ return $("sumField").value || ""; }
-  function isSumCol(o){ return !!o && !o.isKey && o.name === sumColName(); }
-
   // 先按别名找 Key 列；找不到就退回「前 30 行里第一行有 ≥2 个非空单元格的行」作表头、第 1 列作 Key
   function locateHeader(aoa){
-    var limit = Math.min(aoa.length, 30), i, c;
+    var limit = Math.min(aoa.length, HDRSCAN), i, c;
     for(i=0; i<limit; i++){
       var r = aoa[i] || [], cm = {};
       for(c=0;c<r.length;c++){
@@ -4017,6 +4064,232 @@ var QRPCodes = (function(){
     }
     return null;
   }
+
+  // 边解析边统计每列的「非空数 / 数字数 / 不同取值」，用于后面判断列类型
+  function newStat(){ return { nonEmpty:0, numeric:0, dv:dict(), dvN:0, dvOver:false }; }
+  function feedStat(st, s, n){
+    if(s === "") return;
+    st.nonEmpty++;
+    if(!isNaN(n !== undefined ? n : toNum(s))) st.numeric++;
+    if(!st.dvOver && st.dv[s] === undefined){
+      if(st.dvN >= MAXENUM){ st.dvOver = true; st.dv = dict(); }
+      else { st.dv[s] = 1; st.dvN++; }
+    }
+  }
+  function finishStat(st){
+    var vals = [];
+    if(!st.dvOver) for(var k in st.dv) vals.push(k);
+    vals.sort(function(a,b){
+      var na = toNum(a), nb = toNum(b);
+      if(!isNaN(na) && !isNaN(nb)) return na - nb;
+      return a < b ? -1 : (a > b ? 1 : 0);
+    });
+    return {
+      // 枚举列：至少 2 种取值、有限、且确实有重复（只有 1 种取值的列筛了也没意义）
+      isEnum: !st.dvOver && st.dvN >= 2 && st.dvN < st.nonEmpty,
+      // 数值列：非空值里八成以上能当数字
+      isNum:  st.nonEmpty > 0 && st.numeric / st.nonEmpty >= 0.8,
+      values: vals,
+      nonEmpty: st.nonEmpty
+    };
+  }
+
+  // grids → { cols, rows, keyCol, keyHeader, keyFallback, truncated, longKeys }
+  //   rows: [{ item, v:{列名:文本}, n:{列名:数值}|undefined, dt:{列名:YYYY-MM-DD}|undefined,
+  //            kn:Key 数值|undefined, kdt:Key 日期|undefined, err:错误|undefined }]
+  function buildTable(grids){
+    var cols = [], rows = [], seen = dict(), stats = dict(), keyStat = newStat();
+    var truncated = false, keyFallback = false, longKeys = 0, keyHeader = null;
+
+    for(var gi = 0; gi < grids.length; gi++){
+      if(rows.length >= MAXROWS){ truncated = true; break; }
+      var aoa = grids[gi].text, numg = grids[gi].num || [], datg = grids[gi].dat || [];
+      var info = locateHeader(aoa); if(!info) continue;
+      if(info.fallback) keyFallback = true;
+      var cm = info.colMap, hdr = aoa[info.headerRow] || [];
+      // Key 列的表头原文（GS1 按表头自动识别 GTIN 列时用），取第一个有表头的 sheet
+      if(keyHeader === null) keyHeader = clip(String(hdr[cm.item] == null ? "" : hdr[cm.item]).trim());
+
+      var idxList = [];                       // [[列号, 列名]]
+      for(var c=0;c<hdr.length;c++){
+        if(c === cm.item) continue;
+        // 表头同样要截断：恶意文件可以放一个几 MB 的列名把界面撑爆
+        var name = clip(String(hdr[c]).trim()) || ("列"+(c+1));
+        idxList.push([c, name]);
+        if(!seen[name]){
+          seen[name] = 1;
+          stats[name] = newStat();
+          cols.push({ name:name, isDesc:(c===cm.desc) });
+        }
+      }
+
+      for(var r=info.headerRow+1; r<aoa.length; r++){
+        if(rows.length >= MAXROWS){ truncated = true; break; }
+        var row = aoa[r]; if(!row) continue;
+        var nrow = numg[r], drow = datg[r];
+        var raw = String(row[cm.item] == null ? "" : row[cm.item]).trim();
+        if(raw === "") continue;
+        var rec = { item: raw };
+        if(raw.length > MAXTEXT){
+          // 绝不把截断后的内容编进码里：码看着正常、内容却错了，比扫不出来更危险
+          rec.item = raw.slice(0, MAXTEXT);
+          rec.err = "Key 超过 " + MAXTEXT + " 字符，未生成码";
+          longKeys++;
+        }else{
+          if(nrow && nrow[cm.item] !== undefined) rec.kn = nrow[cm.item];
+          if(drow && drow[cm.item]) rec.kdt = drow[cm.item];
+        }
+        feedStat(keyStat, rec.item, rec.kn);
+        var v = dict(), nv, dv;
+        for(var k=0;k<idxList.length;k++){
+          var ci = idxList[k][0], nm = idxList[k][1];
+          var s = clip(String(row[ci] == null ? "" : row[ci]).trim());
+          var x = nrow ? nrow[ci] : undefined;
+          v[nm] = s;
+          if(x !== undefined && s !== ""){ (nv || (nv = dict()))[nm] = x; }
+          if(drow && drow[ci] && s !== ""){ (dv || (dv = dict()))[nm] = drow[ci]; }
+          if(stats[nm]) feedStat(stats[nm], s, x);
+        }
+        rec.v = v; if(nv) rec.n = nv; if(dv) rec.dt = dv;
+        rows.push(rec); nv = dv = undefined;
+      }
+    }
+
+    cols.forEach(function(o){
+      var f = finishStat(stats[o.name] || newStat());
+      o.isEnum = f.isEnum; o.isNum = f.isNum; o.values = f.values; o.nonEmpty = f.nonEmpty;
+    });
+    // 整列都是空的（导出表里常见的占位列）就别占地方了
+    cols = cols.filter(function(o){ return o.nonEmpty > 0; });
+    var kf = finishStat(keyStat);
+    var keyCol = { name:"Key", isKey:true, isEnum:kf.isEnum, isNum:kf.isNum, values:kf.values };
+    return { cols:cols, rows:rows, keyCol:keyCol, keyHeader:keyHeader || "", keyFallback:keyFallback,
+             truncated:truncated, longKeys:longKeys };
+  }
+
+  // 取某行某字段的数值：xlsx 的数字单元格用原值（显示可能是 12% / ¥1,234），其余按文本解析
+  function numOf(r, f){
+    if(!f) return NaN;
+    if(f.isKey) return r.kn !== undefined ? r.kn : toNum(r.item);
+    if(r.n && r.n[f.name] !== undefined) return r.n[f.name];
+    return toNum(r.v[f.name]);
+  }
+
+  return {
+    MAXROWS:MAXROWS, MAXTEXT:MAXTEXT, MAXCOLS:MAXCOLS, MAXCELLS:MAXCELLS, MAXENUM:MAXENUM,
+    dict:dict, clip:clip, toNum:toNum, numOf:numOf,
+    zipNames:zipNames, sniff:sniff, decodeText:decodeText, parseCSV:parseCSV,
+    cellText:cellText, serialISO:serialISO, sheetGrid:sheetGrid, readFile:readFile,
+    norm:norm, locateHeader:locateHeader, buildTable:buildTable
+  };
+})();
+</script>
+
+<!-- ===== 应用逻辑 ===== -->
+<script>
+/* =====================================================================
+   QRprint — 应用逻辑（单文件内联）
+   ---------------------------------------------------------------------
+   全程在浏览器内运行：表格解析（SheetJS）、二维码（qrcode.js）、
+   Code 128 与 DataMatrix（QRPCodes）都是内联依赖，
+   页面用 CSP 禁止了一切网络请求，数据不上传、不落盘。
+
+   术语：Key = 码图内容，也是标签上必定显示的第一行；其余列均为可选字段。
+
+   排版计算（layoutA4 / layoutLabels）与上方样式表中的
+   .a4page / .grid / .cell 规则一一对应，改动会直接影响出纸尺寸。
+   ===================================================================== */
+(function(){
+  "use strict";
+
+  var $ = function(id){ return document.getElementById(id); };
+
+  // 被嵌进 iframe 时界面已由 CSS 隐藏，这里连事件都不绑，只给出直接打开的链接
+  if(window.top !== window.self){
+    var fl = $("framedLink");
+    if(/^(https?|file):$/.test(location.protocol)) fl.href = location.href;
+    return;
+  }
+
+  // 行数 / 列数 / 单元格 / 单格字符数等解析上限在 QRPData 里
+  var MAXPREVIEW = 2000;          // 预览渲染上限（打印时可选择渲染全部）
+  var MAXPRINT   = 5000;          // 一次最多打印多少枚，再多就分批（浏览器打印预览扛不住）
+  var MAXFILE    = 60*1024*1024;  // 单个文件大小上限 60MB
+  var MAXCACHE   = 8000;          // 码图缓存上限，防止内存无限增长
+  var MAXFIELDS  = 6;             // 标签上最多显示几个可选字段（再多就挤不下了）
+  var CHIPVIS    = 8;             // 字段胶囊默认露出几个，其余折叠
+  var MINBAR     = 0.19;          // Code128 最窄条宽警戒线（mm），低于此扫描仪容易读不到
+  var QR_EC = "M", QR_TYPE = 0;
+  // 二维码一律按 UTF-8 编码：qrcode.js 默认只取每个字符的低 8 位，中文会变成乱码；
+  // 纯 ASCII 内容两种编码字节完全相同。Latin-1 单字节也不可取：qrcode.js 不写 ECI，
+  // 扫码器得靠猜字符集，°、±、µ、× 等常被猜成日文，UTF-8 则能被可靠识别
+  qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
+
+  var PW = 194, PH = 281;         // A4 去掉 8mm 页边距后的可用区域（mm）
+
+  // 所有以外部数据为键的字典一律使用无原型对象，杜绝 __proto__ / constructor 原型污染
+  var dict = QRPData.dict, toNum = QRPData.toNum, numOf = QRPData.numOf, norm = QRPData.norm;
+
+  // 表头别名在 QRPData.ALIAS。仓库、库存都不再特殊对待：
+  //   仓库 → 已被通用的「枚举筛选」覆盖；
+  //   库存 → 改成用户自己在「合计字段」里选，不再按表头名字硬猜要不要求和。
+  var cols = [];        // [{name, isDesc, isEnum, isNum, values[]}] 除 Key 外的全部列
+  var keyCol = null;    // Key 列自身的统计
+  var keyHeader = "";   // Key 列的表头原文（GS1 自动识别 GTIN 列时用）
+  var rawRows = [];     // QRPData.buildTable 的 rows；聚合后的组还会多一个 sum
+  var printJob = 0;     // 「打印全部」分批渲染的代号，任何一次重新渲染都会让它作废
+  var chipsExpanded = false;
+
+  function fmtQty(n){ return Math.abs(n)>=1e9 ? String(n) : String(Math.round(n*1000)/1000); }
+  function radio(name){
+    var el = document.querySelector('input[name="'+name+'"]:checked');
+    return el ? el.value : "";
+  }
+
+  /* ------------------------------------------------------------ 读取表格 */
+  // 文件识别、编码判断、CSV / Excel 取值都在 QRPData（见上一段脚本的说明）
+  $("file").addEventListener("change", function(e){
+    var f = e.target.files[0]; if(!f) return;
+    showFileName(f.name);
+    if(f.size > MAXFILE){
+      setStatus("文件过大（>"+Math.round(MAXFILE/1048576)+"MB），已拒绝读取", "err"); return;
+    }
+    setStatus("正在解析…", "");
+    var reader = new FileReader();
+    reader.onerror = function(){ setStatus("读取失败：无法访问该文件", "err"); };
+    reader.onload = function(ev){
+      try{
+        var book = QRPData.readFile(new Uint8Array(ev.target.result), XLSX, navigator.language);
+        var t = QRPData.buildTable(book.grids);
+        if(t.rows.length===0) throw new Error("没有解析到任何数据行");
+        cols = t.cols; rawRows = t.rows; keyCol = t.keyCol; keyHeader = t.keyHeader;
+        var truncated = book.truncated || t.truncated;
+        var warn = truncated || t.keyFallback || t.longKeys > 0;
+        setStatus("已读取 " + rawRows.length + " 行" +
+                  (book.enc === "gbk" ? "（按 GBK 编码读取）" : "") +
+                  (t.keyFallback ? "（未识别到 Key 列，已用第 1 列）" : "") +
+                  (t.longKeys ? "（" + t.longKeys + " 行 Key 超过 " + QRPData.MAXTEXT +
+                                " 字符，这些行不出码）" : "") +
+                  (truncated ? "（表格过大，已按上限截断）" : ""),
+                  warn ? "warn" : "ok");
+        loadedStatus = { text: $("statusText").textContent, kind: warn ? "warn" : "ok" };
+        chipsExpanded = false;
+        buildFieldBox();
+        buildGS1Map();
+        buildFilterUI();
+        updateCharTip();
+        closeDrawer();
+        resetZoom();
+        render();
+      }catch(err){ setStatus("解析失败：" + err.message, "err"); }
+    };
+    reader.readAsArrayBuffer(f);
+  });
+  var loadedStatus = null;   // 载入后的状态栏文字，打印完恢复用
+
+  // 「合计字段」完全由用户选，不再按表头名字硬猜。返回列名或 ""。
+  function sumColName(){ return $("sumField").value || ""; }
+  function isSumCol(o){ return !!o && !o.isKey && o.name === sumColName(); }
 
   /* -------------------------------------------------- 字段勾选区（全部列） */
   // 全部用 DOM 节点构建（不用 innerHTML），表格里的任何内容都不会被当作 HTML 执行
@@ -4112,18 +4385,27 @@ var QRPCodes = (function(){
     var sumName = sumColName();
     // 合计列不参与去重（它要被相加），其余勾选字段都是去重键
     var keyCols = sel.filter(function(o){ return o.name !== sumName; });
+    // GS1 模式下码的内容来自所映射的各列：这些列必须参与去重，
+    // 否则同一 GTIN、不同批号 / 有效期的两行会被合并成一枚，只印出第一行的批号
+    var gs1Cols = isGS1() ? gs1Mapped() : [];
+    var sumCol = null;
+    sel.forEach(function(o){ if(o.name === sumName) sumCol = o; });
+    if(!sumCol && sumName) sumCol = { name:sumName };
     var map = dict(), out = [];
-    rows.forEach(function(r){
+    rows.forEach(function(r, idx){
       var k = [r.item];
+      // Key 超长的行各自单独成一枚（只显示错误），不能因为前 300 字相同就被合并
+      if(r.err) k.push("\u0001" + idx);
       keyCols.forEach(function(o){ k.push(r.v[o.name]||""); });
+      gs1Cols.forEach(function(name){ k.push(r.v[name]||""); });
       var key = k.join(KEYSEP);
       var g = map[key];
       if(!g){
-        g = { item:r.item, sum:0, v:r.v };
+        g = { item:r.item, err:r.err, sum:0, v:r.v, dt:r.dt, kdt:r.kdt };
         map[key] = g; out.push(g);
       }
-      if(sumName){
-        var x = toNum(r.v[sumName]);
+      if(sumCol){
+        var x = numOf(r, sumCol);
         if(!isNaN(x)) g.sum += x;
       }
     });
@@ -4243,6 +4525,10 @@ var QRPCodes = (function(){
       c.t.exact = radio("kwmode") === "exact";
       c.t.toks = toks.slice(0, 5000);
       c.t.low = c.t.toks.map(function(s){ return s.toLowerCase(); });
+      // 完全相等：查 Set，每个单元格 O(1)，粘几千个编号也不会卡
+      if(c.t.exact){
+        c.t.set = new Set(c.t.low);
+      }
     }
 
     var ef = fieldOf($("eField").value);
@@ -4282,9 +4568,7 @@ var QRPCodes = (function(){
           if(c.t.exact){
             for(i=0;i<tg.length;i++){
               var s = String(tg[i]).toLowerCase();
-              for(j=0;j<c.t.low.length;j++){
-                if(s === c.t.low[j]){ matched = true; hit[c.t.low[j]] = 1; }
-              }
+              if(c.t.set.has(s)){ matched = true; hit[s] = 1; }
             }
           }else{
             var hay = tg.join(" ").toLowerCase();
@@ -4296,7 +4580,7 @@ var QRPCodes = (function(){
         }
         if(c.e.on && String(valueOfRow(r, c.e.f)) !== c.e.val) return false;
         if(c.n.on && !c.n.onSum){
-          var x = toNum(valueOfRow(r, c.n.f));
+          var x = numOf(r, c.n.f);
           if(isNaN(x) || !cmp(x, c.n.op, c.n.val)) return false;
         }
         return true;
@@ -4358,13 +4642,27 @@ var QRPCodes = (function(){
     });
   }
 
-  // 一行数据 → gs1Build() 需要的字段
+  // 已映射的普通列（不含 Key），供去重使用
+  function gs1Mapped(){
+    var out = [];
+    Array.prototype.forEach.call(gs1Selects(), function(sel){
+      if(sel.value !== "" && sel.value !== "__key__" && out.indexOf(sel.value) < 0) out.push(sel.value);
+    });
+    return out;
+  }
+  function gs1UsesKey(){
+    return Array.prototype.some.call(gs1Selects(), function(sel){ return sel.value === "__key__"; });
+  }
+
+  // 一行数据 → gs1Build() 需要的字段。xlsx 的日期单元格用 QRPData 另存的 YYYY-MM-DD，
+  // 不管单元格设成「2027年12月31日」还是「31-Dec-27」都能识别
   function gs1Fields(r){
     var f = {};
     Array.prototype.forEach.call(gs1Selects(), function(sel){
       var v = sel.value;
       if(v === "") return;
-      f[sel.getAttribute("data-gs1")] = (v === "__key__") ? r.item : (r.v[v] || "");
+      f[sel.getAttribute("data-gs1")] = (v === "__key__") ? (r.kdt || r.item)
+                                       : ((r.dt && r.dt[v]) || r.v[v] || "");
     });
     return f;
   }
@@ -4372,6 +4670,7 @@ var QRPCodes = (function(){
   // 生成 GS1 码；数据有误时返回 {err}，标签上会印出原因。hri 是印在码下方的人可读元素串
   function gs1Symbol(r, qrCell){
     var item, dm = radio("gs1sym") === "dm", content;
+    if(r.err && gs1UsesKey()) return { err: r.err };   // Key 超长：绝不拿截断后的内容出码
     try{
       item = QRPCodes.gs1Build(gs1Fields(r));
       content = dm ? QRPCodes.gs1ElementString(item) : QRPCodes.gs1DigitalLink(item, $("gs1dom").value);
@@ -4434,6 +4733,7 @@ var QRPCodes = (function(){
 
   function render(){
     var stage = $("stage");
+    printJob++;                                // 正在分批渲染的「打印全部」就此作废
     stage.textContent = "";
     updateFilterBadge();
     var sel = checkedCols();
@@ -4463,11 +4763,13 @@ var QRPCodes = (function(){
       return;
     }
 
-    var capped = !fullRender && items.length > MAXPREVIEW;
+    var capped = items.length > MAXPREVIEW;
     var shown = capped ? items.slice(0, MAXPREVIEW) : items;
 
     // 版式先算出来，页数按「全部可打印枚数」算，不受预览上限影响
-    var layout = (radio("mode") === "a4") ? renderA4(stage, shown) : renderLabels(stage, shown);
+    var layout = makeLayout(shown);
+    layout.mount(stage);
+    for(var p=0; p<layout.pages; p++) layout.append(p);
     var pages = Math.ceil(items.length / layout.perPage);
 
     $("count").textContent = "原始 " + rawRows.length + " 行 → 去重后 " + items.length + " 枚，共 " +
@@ -4509,6 +4811,7 @@ var QRPCodes = (function(){
     }
     var maxMod = 0, i, n;
     for(i=0;i<items.length;i++){
+      if(items[i].err) continue;
       n = QRPCodes.code128Width(items[i].item);
       if(n === 0){ maxMod = -1; break; }
       if(n > maxMod) maxMod = n;
@@ -4576,7 +4879,7 @@ var QRPCodes = (function(){
     st.setProperty("--dclamp", $("dlines").value);
   }
 
-  // 一个 A4 单元格的尺寸推算，autoCols 与 renderA4 共用，保证两者永远一致
+  // 一个 A4 单元格的尺寸推算，autoCols 与 layoutA4 共用，保证两者永远一致
   function a4Metrics(cols_, sel){
     var cw = PW / cols_;                    // 单元格宽度（等分，无间隙 → 刀路等距）
     var descLines = sel.length ? Math.min(3, parseInt($("dlines").value,10)||1) : 0;
@@ -4605,7 +4908,7 @@ var QRPCodes = (function(){
   function autoCols(items, sel){
     var maxKey = 0, i;
     for(i=0;i<items.length;i++){
-      if(items[i].item.length > maxKey) maxKey = items[i].item.length;
+      if(!items[i].err && items[i].item.length > maxKey) maxKey = items[i].item.length;
     }
     // 一维码要横向空间，密排会让条宽细到扫不动，候选值收窄
     var cand = isBar() ? [4,2,1] : [8,6,4,2,1];
@@ -4618,6 +4921,7 @@ var QRPCodes = (function(){
       if(isBar()){
         var mods = 0;
         for(i=0;i<items.length;i++){
+          if(items[i].err) continue;
           var n = QRPCodes.code128Width(items[i].item);
           if(n > mods) mods = n;
         }
@@ -4634,7 +4938,13 @@ var QRPCodes = (function(){
     return { cols:parseInt(v,10) || 4, auto:false };
   }
 
-  function renderA4(stage, items){
+  // 版式：先把尺寸算好，页面按需逐页生成（「打印全部」要分批生成，不能一口气冻住页面）。
+  // 返回 { perPage, symW, pages, mount(stage), append(页号) }
+  function makeLayout(items){
+    return (radio("mode") === "a4") ? layoutA4(items) : layoutLabels(items);
+  }
+
+  function layoutA4(items){
     var sel = checkedCols();
     var pick = colsValue(items, sel);
     var cols_ = pick.cols;
@@ -4647,26 +4957,30 @@ var QRPCodes = (function(){
 
     var cs = cols_<=2 ? 8 : (cols_<=4 ? 6 : 4);
     var cut = $("cutline").checked;
-    for(var p=0; p<items.length; p+=m.perPage){
-      var page = document.createElement("div"); page.className = "a4page";
-      var grid = document.createElement("div"); grid.className = "grid" + (cut ? " cut" : "");
-      grid.style.gridTemplateColumns = "repeat("+cols_+", 1fr)";
-      grid.style.gridAutoRows = m.cellH + "mm";
-      var chunk = items.slice(p, p+m.perPage);
-      chunk.forEach(function(it){ grid.appendChild(makeCell(it, cs)); });
-      // 补空格，保证最后一页的格线与其它页完全一致（切刀不会错位）
-      if(cut){
-        var pad = (Math.ceil(chunk.length/cols_)*cols_) - chunk.length;
-        for(var i=0;i<pad;i++){
-          var e=document.createElement("div"); e.className="cell"; grid.appendChild(e);
+    var stage = null;
+    return {
+      perPage: m.perPage, symW: m.symW, pages: Math.ceil(items.length / m.perPage),
+      mount: function(el){ stage = el; },
+      append: function(p){
+        var page = document.createElement("div"); page.className = "a4page";
+        var grid = document.createElement("div"); grid.className = "grid" + (cut ? " cut" : "");
+        grid.style.gridTemplateColumns = "repeat("+cols_+", 1fr)";
+        grid.style.gridAutoRows = m.cellH + "mm";
+        var chunk = items.slice(p*m.perPage, (p+1)*m.perPage);
+        chunk.forEach(function(it){ grid.appendChild(makeCell(it, cs, sel)); });
+        // 补空格，保证最后一页的格线与其它页完全一致（切刀不会错位）
+        if(cut){
+          var pad = (Math.ceil(chunk.length/cols_)*cols_) - chunk.length;
+          for(var i=0;i<pad;i++){
+            var e=document.createElement("div"); e.className="cell"; grid.appendChild(e);
+          }
         }
+        page.appendChild(grid); stage.appendChild(page);
       }
-      page.appendChild(grid); stage.appendChild(page);
-    }
-    return { perPage:m.perPage, symW:m.symW };
+    };
   }
 
-  function renderLabels(stage, items){
+  function layoutLabels(items){
     var d = labelDim(), w = d[0], h = d[1];
     var sel = checkedCols();
     var lines = 1 + (sel.length ? Math.min(2, parseInt($("dlines").value,10)||1) : 0)
@@ -4687,14 +5001,19 @@ var QRPCodes = (function(){
     setPageStyle("@page{ size:"+w+"mm "+h+"mm; margin:0; }");
     $("gridTip").textContent = "";
 
-    var wrap = document.createElement("div"); wrap.className = "labels";
-    items.forEach(function(it){
-      var lbl = document.createElement("div"); lbl.className = "lbl";
-      lbl.style.width = w+"mm"; lbl.style.height = h+"mm";
-      lbl.appendChild(makeCell(it, 6)); wrap.appendChild(lbl);
-    });
-    stage.appendChild(wrap);
-    return { perPage:1, symW:symW };   // 标签纸一枚一页
+    var wrap = null;
+    return {
+      perPage: 1, symW: symW, pages: items.length,      // 标签纸一枚一页
+      mount: function(el){
+        wrap = document.createElement("div"); wrap.className = "labels";
+        el.appendChild(wrap);
+      },
+      append: function(p){
+        var lbl = document.createElement("div"); lbl.className = "lbl";
+        lbl.style.width = w+"mm"; lbl.style.height = h+"mm";
+        lbl.appendChild(makeCell(items[p], 6, sel)); wrap.appendChild(lbl);
+      }
+    };
   }
 
   function valOf(r, o){ return isSumCol(o) ? fmtQty(r.sum) : (r.v[o.name] || ""); }
@@ -4705,10 +5024,13 @@ var QRPCodes = (function(){
     return s.slice(0, n);
   }
 
-  function makeCell(r, qrCell){
+  // sel = checkedCols()，由调用方算好传进来：每格都查一遍 DOM 在几千枚时会明显拖慢
+  function makeCell(r, qrCell, sel){
     var d = document.createElement("div"); d.className = "cell";
-    var sym = isGS1() ? gs1Symbol(r, qrCell)  // 码图内容 = 所选列拼成的 GS1 数据
-                      : symbol(r.item, qrCell);    // 码图内容 = Key
+    // 码图内容 = Key（GS1 模式下 = 所选列拼成的 GS1 数据）。
+    // Key 超长的行只显示错误，绝不把截断后的内容编进码里
+    var sym = isGS1() ? gs1Symbol(r, qrCell)
+                      : (r.err ? { err:r.err } : symbol(r.item, qrCell));
     if(sym.url){
       var img = document.createElement("img");
       img.src = sym.url;
@@ -4722,9 +5044,9 @@ var QRPCodes = (function(){
       d.appendChild(bad);
     }
 
-    var sel = checkedCols();
     var t = document.createElement("div"); t.className = "txt";
-    var t1 = document.createElement("div"); t1.className = "t1"; t1.textContent = r.item;
+    var t1 = document.createElement("div"); t1.className = "t1";
+    t1.textContent = r.err ? r.item.slice(0, 40) + "…" : r.item;
     t.appendChild(t1);
     if(sym.hri){                              // GS1 人可读文字，如 (01)…(17)…(10)…
       var th = document.createElement("div"); th.className = "t3"; th.textContent = sym.hri;
@@ -4780,26 +5102,69 @@ var QRPCodes = (function(){
   }
 
   /* --------------------------------------------------------------- 打印 */
+  // 预览最多画 MAXPREVIEW 枚。超过时可以「打印全部」，但一次最多 MAXPRINT 枚：
+  // 3 万枚一次性渲染会让页面冻住几十秒，浏览器的打印预览也可能直接崩掉。
+  // 「打印全部」按页分批生成，每批只占主线程几十毫秒，界面始终能响应。
   function doPrint(){
     if(rawRows.length===0){ alert("请先载入表格文件"); openDrawer(); return; }
-    var n = currentItems().length;
+    var items = currentItems(), n = items.length;
     if(n===0){ alert("当前无可打印内容，请调整筛选条件"); return; }
 
-    if(n > MAXPREVIEW){
+    var note = "";
+    if(n > MAXPRINT){
+      var from = parseInt($("from").value,10);
+      if(isNaN(from) || from < 1) from = 1;
+      var to = from + MAXPRINT - 1;
+      var ok = confirm("当前共 " + n + " 枚，一次最多打印 " + MAXPRINT + " 枚" +
+                       "（再多浏览器的打印预览会非常慢，甚至崩溃）。\n\n" +
+                       "「确定」：把第 4 步的「条数范围」设为 " + from + " ~ " + to +
+                       "，先打印这一批。打完把范围往后改，接着打下一批。\n" +
+                       "「取消」：不打印。");
+      if(!ok) return;
+      $("from").value = String(from); $("to").value = String(to);
+      render();
+      items = currentItems(); n = items.length;
+      note = "已送打第 " + from + "–" + (from + n - 1) + " 枚。下一批：把「条数范围」改成 " +
+             (to + 1) + " ~ " + (to + MAXPRINT);
+    }else if(n > MAXPREVIEW){
       var all = confirm("共 " + n + " 枚，超过预览上限 " + MAXPREVIEW + " 枚。\n\n" +
-                        "「确定」：渲染并打印全部 " + n + " 枚（数量大时可能要等十几秒）\n" +
+                        "「确定」：渲染并打印全部 " + n + " 枚（会先分批生成，需要等一会儿）\n" +
                         "「取消」：只打印预览里的前 " + MAXPREVIEW + " 枚");
-      if(all){
-        setStatus("正在渲染全部 " + n + " 枚…", "warn");
-        fullRender = true;
-        setTimeout(function(){
-          try{ render(); window.print(); }
-          finally{ fullRender = false; setStatus("已读取 " + rawRows.length + " 行", "ok"); render(); }
-        }, 30);
-        return;
-      }
+      if(!all){ window.print(); return; }
     }
-    window.print();
+    if(n <= MAXPREVIEW){ window.print(); return; }
+    printAll(items, note);
+  }
+
+  function printAll(items, note){
+    var stage = $("stage"), btn = $("printBtn");
+    var job = ++printJob;                      // 期间任何一次 render() 都会让这个任务作废
+    stage.textContent = "";
+    var layout = makeLayout(items);
+    layout.mount(stage);
+    var p = 0;
+    btn.disabled = true;
+    function restore(){
+      btn.disabled = false;
+      if(loadedStatus) setStatus(loadedStatus.text, loadedStatus.kind);
+    }
+    (function step(){
+      if(job !== printJob){ restore(); return; }
+      var until = Date.now() + 40;
+      while(p < layout.pages && Date.now() < until) layout.append(p++);
+      setStatus("正在生成 " + Math.min(items.length, p * layout.perPage) + " / " + items.length +
+                " 枚…", "warn");
+      if(p < layout.pages){ setTimeout(step, 0); return; }
+      setStatus("已生成 " + items.length + " 枚，正在打开打印窗口…", "warn");
+      // 打印窗口关掉后再换回预览（只画前 MAXPREVIEW 枚）；有的浏览器 print() 不阻塞，
+      // 所以不能在 print() 之后立刻重画
+      window.addEventListener("afterprint", function(){
+        if(job !== printJob) return;
+        render(); restore();
+        if(note) setStatus(note, "warn");
+      }, { once:true });
+      setTimeout(function(){ window.print(); btn.disabled = false; }, 0);
+    })();
   }
 
   /* ------------------------------------------------- 面板：左右 / 上下折叠 */
