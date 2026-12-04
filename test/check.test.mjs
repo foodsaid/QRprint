@@ -7,7 +7,7 @@
 
    运行：  node test/check.test.mjs      （只要 Node，无依赖）
    ===================================================================== */
-import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECK = join(ROOT, 'tools', 'check.mjs');
 const ORIG = readFileSync(join(ROOT, 'index.html'), 'utf8');
 const DIR = mkdtempSync(join(tmpdir(), 'qrp-check-'));
+// 篡改样本只放在这个临时目录里，退出时（含失败与异常）一律删掉
+process.on('exit', () => rmSync(DIR, { recursive: true, force: true }));
 
 let pass = 0, fail = 0;
 function run(html) {
