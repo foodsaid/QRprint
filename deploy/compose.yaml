@@ -1,0 +1,32 @@
+# 内网部署：  docker compose -f deploy/compose.yaml up -d --build
+# 浏览器打开 http://<服务器>:8080/
+#
+# 已经在用 Cloudflare Tunnel 的话，在 Zero Trust 面板建好隧道，把公共主机名指向
+# http://qrprint:8080，然后：
+#   TUNNEL_TOKEN=<隧道令牌> docker compose -f deploy/compose.yaml --profile tunnel up -d --build
+services:
+  qrprint:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: qrprint:local
+    ports:
+      - "8080:8080"
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  cloudflared:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:?请设置 TUNNEL_TOKEN}
+    depends_on: [qrprint]
+    restart: unless-stopped

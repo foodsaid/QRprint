@@ -70,3 +70,30 @@ jobs:
       run: node test/crosscheck/export.mjs > symbols.json
     - name: 用 zxing-cpp 解码对照
       run: python test/crosscheck/decode.py symbols.json
+
+  deploy:
+    name: 部署配置（nginx 响应头）
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+    - name: 构建内网镜像并启动
+      run: |
+        docker build -f deploy/Dockerfile -t qrprint:ci .
+        docker run -d --name qrp --read-only --tmpfs /var/cache/nginx --tmpfs /var/run --tmpfs /tmp \
+          --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID -p 8080:8080 qrprint:ci
+        for i in $(seq 20); do curl -fs -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
+    - name: 用 curl -I 核对响应头
+      run: |
+        h=$(curl -fsSI http://127.0.0.1:8080/)
+        echo "$h"
+        csp=$(sed -n 's/^add_header Content-Security-Policy "\(.*\)" always;$/\1/p' deploy/headers.conf)
+        echo "$h" | grep -qiF "content-security-policy: $csp" || { echo "::error::响应头 CSP 与 deploy/headers.conf 不一致"; exit 1; }
+        for need in "frame-ancestors 'none'" "x-frame-options: DENY" "x-content-type-options: nosniff" \
+                    "referrer-policy: no-referrer" "cross-origin-opener-policy: same-origin" "permissions-policy:"; do
+          echo "$h" | grep -qiF "$need" || { echo "::error::缺少响应头：$need"; exit 1; }
+        done
+        cmp <(curl -fs http://127.0.0.1:8080/) index.html
+        test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/README.md)" = 404
+        echo "响应头齐全，只提供 index.html"

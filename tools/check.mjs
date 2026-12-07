@@ -6,7 +6,7 @@
    README 里也列了各段的字节数与哈希，供用户核对拿到的文件有没有被改过。
 
      node tools/check.mjs          只检查，不一致时退出码 1（CI 跑这个）
-     node tools/check.mjs --fix    改完脚本后跑一次，自动更新 CSP 与 README
+     node tools/check.mjs --fix    改完脚本后跑一次，自动更新 CSP、README 与部署配置里的响应头
 
    另外几项硬性检查（--fix 也不会替你放过）：
    · 两个第三方库（SheetJS、qrcode.js）的哈希钉死在下面，升级时必须有意识地改这里；
@@ -23,6 +23,23 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 // QRP_CHECK_HTML 只给 test/check.test.mjs 用：拿篡改过的副本验证检查器会拒绝
 const HTML_PATH = process.env.QRP_CHECK_HTML || join(ROOT, 'index.html');
 const README_PATH = join(ROOT, 'README.md');
+// 能设响应头的部署（见 README「部署」）：响应头里的 CSP 必须与 <meta> 逐字相同，只多 frame-ancestors
+// QRP_CHECK_DEPLOY 同样只给 test/check.test.mjs 用：指向放着篡改过的 _headers / deploy 副本的目录
+const DEPLOY_ROOT = process.env.QRP_CHECK_DEPLOY || ROOT;
+const HEADER_FILES = [
+  { path: join(DEPLOY_ROOT, '_headers'), name: '_headers（Cloudflare Pages）',
+    re: /^(\s+Content-Security-Policy:[ \t]*)([^\n]*)$/m,
+    others: [/^\s+X-Content-Type-Options:\s*nosniff$/m, /^\s+Referrer-Policy:\s*no-referrer$/m,
+             /^\s+Cross-Origin-Opener-Policy:\s*same-origin$/m, /^\s+X-Frame-Options:\s*DENY$/m,
+             /^\s+Permissions-Policy:\s*\S/m] },
+  { path: join(DEPLOY_ROOT, 'deploy', 'headers.conf'), name: 'deploy/headers.conf（nginx）',
+    re: /^(add_header Content-Security-Policy ")([^"\n]*)(" always;)$/m,
+    others: [/^add_header X-Content-Type-Options "nosniff" always;$/m,
+             /^add_header Referrer-Policy "no-referrer" always;$/m,
+             /^add_header Cross-Origin-Opener-Policy "same-origin" always;$/m,
+             /^add_header X-Frame-Options "DENY" always;$/m,
+             /^add_header Permissions-Policy "[^"]+" always;$/m] },
+];
 const FIX = process.argv.includes('--fix');
 
 // 每段脚本由紧挨在它前面的注释识别；label 即 README 表格第一列
@@ -119,12 +136,14 @@ for (const f of found.filter((x) => x.own)) {
 }
 
 /* ------------------------------------------------------------- CSP */
+let metaCsp = null;
 const policy = "script-src " + found.map((f) => `'sha256-${f.hash}'`).join(' ');
 {
   const m = text.match(/<meta http-equiv="Content-Security-Policy"\s+content="([^"]*)">/);
   if (!m) fail('找不到 CSP <meta>');
   else {
     const directives = m[1].split(';').map((d) => d.trim()).filter(Boolean);
+    metaCsp = m[1];
     const cur = directives.find((d) => d.startsWith('script-src '));
     if (/unsafe-inline|unsafe-eval|strict-dynamic|\*/.test(cur || '')) {
       if (!FIX) fail(`CSP 的 script-src 不应含 'unsafe-inline' / 'unsafe-eval' / 通配：${cur}`);
@@ -133,6 +152,7 @@ const policy = "script-src " + found.map((f) => `'sha256-${f.hash}'`).join(' ');
       if (FIX) {
         const next = directives.map((d) => (d.startsWith('script-src ') ? policy : d)).join('; ');
         html = html.replace(m[0], () => m[0].replace(m[1], () => next));
+        metaCsp = next;
         console.log('已更新 CSP script-src');
       } else {
         fail('CSP 的 script-src 与脚本实际哈希不一致（改过脚本后请运行 node tools/check.mjs --fix）\n' +
@@ -142,6 +162,28 @@ const policy = "script-src " + found.map((f) => `'sha256-${f.hash}'`).join(' ');
     for (const need of ["default-src 'none'", "connect-src 'none'", "object-src 'none'",
                         "base-uri 'none'", "form-action 'none'", "require-trusted-types-for 'script'"]) {
       if (!directives.includes(need)) fail(`CSP 缺少 ${need}`);
+    }
+  }
+}
+
+/* ------------------------------------------- 部署配置里的响应头 CSP */
+if (metaCsp !== null) {
+  if (/frame-ancestors/.test(metaCsp)) fail('<meta> 的 CSP 里不要写 frame-ancestors（不生效），它只放在响应头里');
+  const want = metaCsp + "; frame-ancestors 'none'";
+  for (const h of HEADER_FILES) {
+    let conf;
+    try { conf = readFileSync(h.path, 'utf8'); } catch { fail(`找不到 ${h.name}`); continue; }
+    const m = conf.match(h.re);
+    if (!m) { fail(`${h.name} 里找不到 Content-Security-Policy`); continue; }
+    for (const re of h.others) if (!re.test(conf)) fail(`${h.name} 缺少响应头：${re.source}`);
+    if (m[2] !== want) {
+      if (FIX) {
+        writeFileSync(h.path, conf.replace(h.re, (_, a, b, c) => a + want + (c || '')));
+        console.log(`已更新 ${h.name} 的 CSP`);
+      } else {
+        fail(`${h.name} 的 CSP 与 index.html 的 <meta> 不一致（应为 <meta> 的内容加 "; frame-ancestors 'none'"，` +
+             '请运行 node tools/check.mjs --fix）');
+      }
     }
   }
 }
@@ -175,4 +217,4 @@ if (errors.length) {
   console.log('\n' + errors.map((e) => '✗ ' + e).join('\n'));
   process.exit(1);
 }
-console.log('\n✓ CSP 哈希、README 指纹、脚本登记、零 HTML 写入：全部一致');
+console.log('\n✓ CSP 哈希、README 指纹、响应头配置、脚本登记、零 HTML 写入：全部一致');

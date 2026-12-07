@@ -4,6 +4,8 @@
 
 ## 👉 [点这里直接用](https://foodsaid.github.io/QRprint/)
 
+> 正式地址设在能加安全响应头的平台后会写在这里；GitHub Pages 地址一直保留作备用。公司内网自己部署见下面的「[部署](#部署)」。
+
 打不开、或者公司电脑不让上网？点 **Code → Download ZIP**，双击 `index.html` 即可，功能一模一样。就这一个文件，拷 U 盘、发微信都行。手机浏览器也能用。
 
 ## 怎么用
@@ -73,7 +75,7 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 
 **两点如实说明**，是浏览器与 GitHub Pages 的固有限制，日常使用没有实际影响：
 
-- 防嵌入靠的是页面里的脚本判断，不是 `frame-ancestors` 响应头——它写在 `<meta>` 里不生效，而 Pages 不允许自定义响应头。真要在协议层堵死，就部署到能设响应头的地方。
+- 在 GitHub Pages 上，防嵌入靠的是页面里的脚本判断，不是 `frame-ancestors` 响应头——它写在 `<meta>` 里不生效，而 Pages 不允许自定义响应头。要在协议层堵死，用下面「部署」里的 Cloudflare Pages 或内网 nginx：响应头带 `frame-ancestors 'none'`，浏览器直接拒绝嵌入，页面脚本判断仍保留作兜底。
 - 压缩炸弹没有额外处理：实测一个 812 KB 的 xlsx 解压出 800 MB，约 2.4 秒正常结束，峰值内存约 0.9 GB。属自伤范畴（你自己选择打开的文件），关掉标签页即可释放。
 
 **脚本指纹**（对 `<script>` 与 `</script>` 之间的全部内容按 UTF-8 计算，含首尾换行——与页面 `<meta>` 里 CSP 的哈希是同一个值，可以直接对照）：
@@ -101,6 +103,32 @@ gh attestation verify index.html -R foodsaid/QRprint
 
 </details>
 
+## 部署
+
+直接用 GitHub Pages 或者双击文件就够了。想再加一层浏览器响应头（`frame-ancestors`、`nosniff`、`Cross-Origin-Opener-Policy` 等，GitHub Pages 设不了），有两种现成配置。两处响应头里的 CSP 和页面 `<meta>` 里的那条逐字相同，只多一条 `frame-ancestors 'none'`，`node tools/check.mjs` 会核对。
+
+**Cloudflare Pages**：连上本仓库，构建命令留空、输出目录填 `/`。仓库根目录的 `_headers` 会自动生效。
+
+**公司内网（docker + nginx）**：镜像里只有 `index.html` 一个文件，其它路径一律 404。
+
+```bash
+docker compose -f deploy/compose.yaml up -d --build
+```
+
+浏览器打开 `http://<服务器>:8080/`。已经在用 Cloudflare Tunnel 的话，在 Zero Trust 面板里把隧道的公共主机名指向 `http://qrprint:8080`，再带上隧道令牌启动：
+
+```bash
+TUNNEL_TOKEN=<隧道令牌> docker compose -f deploy/compose.yaml --profile tunnel up -d --build
+```
+
+部署好以后核对响应头：
+
+```bash
+curl -sI http://<服务器>:8080/ | grep -iE 'content-security|x-frame|nosniff|referrer|cross-origin|permissions'
+```
+
+公网地址也可以在 <https://securityheaders.com> 上检测。
+
 <details>
 <summary>想改代码</summary>
 
@@ -116,7 +144,7 @@ gh attestation verify index.html -R foodsaid/QRprint
 node tools/check.mjs --fix
 ```
 
-它会更新 CSP 与上面的指纹表，并检查没有未登记的脚本、内联事件属性和 `innerHTML` 写入。检查器本身也有测试（`node test/check.test.mjs`）：用 `</script >`、`--!>` 提前结束注释等浏览器认、简单正则容易漏的写法篡改页面，确认它一定会拒绝。
+它会更新 CSP、上面的指纹表和部署配置（`_headers`、`deploy/headers.conf`）里的 CSP 响应头，并检查没有未登记的脚本、内联事件属性和 `innerHTML` 写入。检查器本身也有测试（`node test/check.test.mjs`）：用 `</script >`、`--!>` 提前结束注释等浏览器认、简单正则容易漏的写法篡改页面，确认它一定会拒绝。
 
 测试只要 Node，无依赖：
 

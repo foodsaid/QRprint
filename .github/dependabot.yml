@@ -24,3 +24,23 @@ updates:
       default-days: 14
     commit-message:
       prefix: "test(deps)"
+
+  # 内网部署镜像：deploy/Dockerfile 的 nginx
+  - package-ecosystem: "docker"
+    directory: "/deploy"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "deploy(deps)"
+
+  # 内网部署：deploy/compose.yaml 里的 cloudflared
+  - package-ecosystem: "docker-compose"
+    directory: "/deploy"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "deploy(deps)"
