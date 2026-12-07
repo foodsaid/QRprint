@@ -56,9 +56,18 @@ function build() {
   }
   out += page.slice(pos);
 
-  // 各段脚本的哈希：按拼好的页面里 <script> 与 </script> 之间的全部文本算
-  const sc = /<script>([\s\S]*?)<\/script>/g;
-  while ((m = sc.exec(out))) bodies.push(m[1]);
+  // 各段脚本的哈希：按拼好的页面里 <script> 与 </script> 之间的全部文本算。
+  // 按浏览器的规则找（不分大小写；脚本内容到下一个 </script 为止），
+  // 写法不是一字不差的 <script> / </script> 就报错，不悄悄漏算
+  const open = /<script\b[^>]*>/gi, close = /<\/script\b[^>]*>/gi;
+  while ((m = open.exec(out))) {
+    if (m[0] !== '<script>') throw new Error(`页面里的脚本标签只能写成 <script>：${m[0]}`);
+    close.lastIndex = open.lastIndex;
+    const c = close.exec(out);
+    if (!c || c[0] !== '</script>') throw new Error(`脚本没有以 </script> 结束：${c ? c[0] : '（到文件末尾）'}`);
+    bodies.push(out.slice(open.lastIndex, c.index));
+    open.lastIndex = close.lastIndex;
+  }
   const hashes = bodies.map((b) => `'sha256-${createHash('sha256').update(b, 'utf8').digest('base64')}'`);
   const at = out.indexOf('{{script-hashes}}');
   if (at < 0 || out.indexOf('{{script-hashes}}', at + 1) >= 0) {
