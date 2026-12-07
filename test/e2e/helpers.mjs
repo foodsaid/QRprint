@@ -138,3 +138,50 @@ export const serial = (y, m, d) => (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 3
 export async function pick(page, name, value) {
   await page.click(`label:has(> input[name="${name}"][value="${value}"])`);
 }
+
+/* ---------------------------------------------------------- 压缩炸弹 */
+// 最小的 xlsx（zip，deflate 压缩），sheet1.xml 里塞 mb 兆的内容：压缩后只有几百 KB，
+// 解压与解析却要几秒、几百 MB 内存。用来验证超时终止与取消
+import { deflateRawSync, crc32 } from 'node:zlib';
+export function zipFiles(files) {
+  const local = [], central = [];
+  let off = 0;
+  for (const [name, data] of Object.entries(files)) {
+    const raw = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    const comp = deflateRawSync(raw, { level: 9 });
+    const nm = Buffer.from(name);
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8);
+    h.writeUInt32LE(crc32(raw), 14); h.writeUInt32LE(comp.length, 18); h.writeUInt32LE(raw.length, 22);
+    h.writeUInt16LE(nm.length, 26);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10);
+    c.writeUInt32LE(crc32(raw), 16); c.writeUInt32LE(comp.length, 20); c.writeUInt32LE(raw.length, 24);
+    c.writeUInt16LE(nm.length, 28); c.writeUInt32LE(off, 42);
+    local.push(h, nm, comp); central.push(c, nm);
+    off += 30 + nm.length + comp.length;
+  }
+  const cd = Buffer.concat(central);
+  const e = Buffer.alloc(22);
+  e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(central.length / 2, 8); e.writeUInt16LE(central.length / 2, 10);
+  e.writeUInt32LE(cd.length, 12); e.writeUInt32LE(off, 16);
+  return Buffer.concat([...local, cd, e]);
+}
+
+export function xlsxBomb(mb) {
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const row = '<row><c t="inlineStr"><is><t>AAAAAAAAAA</t></is></c></row>';
+  const body = Buffer.alloc(mb * 1048576, row);
+  return zipFiles({
+    '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>',
+    '_rels/.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`,
+    'xl/workbook.xml': `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+    'xl/worksheets/sheet1.xml': Buffer.concat([Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${ns}"><sheetData>`),
+      body, Buffer.from('</sheetData></worksheet>')]),
+  });
+}

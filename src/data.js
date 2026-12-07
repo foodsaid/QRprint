@@ -428,11 +428,53 @@ var QRPData = (function(){
     return toNum(r.v[f.name]);
   }
 
+  /* ------------------------------------------------- Worker 与主线程之间 */
+  // 字节 → 建好的表，一步完成（Worker 里跑这个；Worker 不可用时主线程直接调用）
+  function parse(u8, XLSX, lang){
+    var book = readFile(u8, XLSX, lang);
+    var t = buildTable(book.grids);
+    t.enc = book.enc;
+    t.truncated = book.truncated || t.truncated;
+    return t;
+  }
+
+  // 结构化克隆（postMessage）会把无原型字典变回普通对象：表头叫 constructor / toString 的列
+  // 在别的 sheet 里没有时，r.v["toString"] 会取到 Object.prototype 上的函数。
+  // 收到 Worker 的结果后必须先过一遍这里，恢复成无原型字典
+  function revive(t){
+    function d(o){
+      if(o == null) return o;
+      var out = dict(), ks = Object.keys(o);
+      for(var i = 0; i < ks.length; i++) out[ks[i]] = o[ks[i]];
+      return out;
+    }
+    for(var i = 0; i < t.rows.length; i++){
+      var r = t.rows[i];
+      r.v = d(r.v);
+      if(r.n) r.n = d(r.n);
+      if(r.dt) r.dt = d(r.dt);
+    }
+    return t;
+  }
+
   return {
     MAXROWS:MAXROWS, MAXTEXT:MAXTEXT, MAXCOLS:MAXCOLS, MAXCELLS:MAXCELLS, MAXENUM:MAXENUM,
     dict:dict, clip:clip, toNum:toNum, numOf:numOf,
     zipNames:zipNames, sniff:sniff, decodeText:decodeText, parseCSV:parseCSV,
     cellText:cellText, serialISO:serialISO, sheetGrid:sheetGrid, readFile:readFile,
-    norm:norm, locateHeader:locateHeader, buildTable:buildTable
+    norm:norm, locateHeader:locateHeader, buildTable:buildTable, parse:parse, revive:revive
   };
 })();
+
+// 在 Worker 里求值时（没有 document，有 postMessage）挂上消息处理；页面与 Node 测试里不做任何事。
+// 应用逻辑把 SheetJS 与本段脚本拼成 Blob 交给 Worker，见应用逻辑里的「读取表格」。
+if(typeof document === "undefined" && typeof self !== "undefined" && typeof self.postMessage === "function" &&
+   typeof self.importScripts === "function"){
+  self.onmessage = function(e){
+    var res;
+    try{ res = { ok:true, table: QRPData.parse(new Uint8Array(e.data.buf), self.XLSX, e.data.lang) }; }
+    catch(err){ res = { ok:false, message: String(err && err.message || err) }; }
+    self.postMessage(res);
+  };
+  self.postMessage({ ready:true });
+}

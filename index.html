@@ -14,7 +14,7 @@
      require-trusted-types-for：本页不存在任何 innerHTML/outerHTML 写入，开启后
      即使将来误加一处把单元格内容当 HTML 写入的代码，也会被浏览器直接拦下。 -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=' 'sha256-qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=' 'sha256-SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=' 'sha256-R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=' 'sha256-1UBUaEfyKM75uZu3LqUU9AuMrrR9a8Or+lZgf1P0L0Y=' 'sha256-BfQKCTv/VXzXJ/QRJUzDo4lTWBDLUqWlrnWXaWDntwo='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src 'none'; require-trusted-types-for 'script'">
+      content="default-src 'none'; script-src 'sha256-sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=' 'sha256-qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=' 'sha256-SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=' 'sha256-R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=' 'sha256-zpRz78P3KmLsONAButf1FkbeuTKWWSpX/aTmsa2WlEs=' 'sha256-PQqw0qcA5PUbNQFYTaV4KXOHHZxW6RlMvBOBvIgUiUk='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src blob:; require-trusted-types-for 'script'; trusted-types qrp-worker">
 <meta name="referrer" content="no-referrer">
 <title>QRprint · Excel 批量二维码标签打印</title>
 <!-- 防点击劫持：frame-ancestors 写在 <meta> 里不生效、GitHub Pages 又不能设响应头，
@@ -653,6 +653,7 @@ html:not(.top) .framed{ display:block; }
             <span class="s">支持 .xlsx / .xls / .csv，最大 60 MB</span>
             <span class="fname hide" id="fileName"></span>
           </label>
+          <button class="btn ghost block sm hide" id="cancelParse" type="button">取消解析</button>
           <p class="hint">
             表头需要有一列作为 <b>Key</b>（<code>Key</code> / <code>Item No.</code> / <code>物料号</code> /
             <code>编号</code> / <code>Code</code> 等写法都能自动识别；实在认不出会退回用第 1 列）。
@@ -4175,14 +4176,56 @@ var QRPData = (function(){
     return toNum(r.v[f.name]);
   }
 
+  /* ------------------------------------------------- Worker 与主线程之间 */
+  // 字节 → 建好的表，一步完成（Worker 里跑这个；Worker 不可用时主线程直接调用）
+  function parse(u8, XLSX, lang){
+    var book = readFile(u8, XLSX, lang);
+    var t = buildTable(book.grids);
+    t.enc = book.enc;
+    t.truncated = book.truncated || t.truncated;
+    return t;
+  }
+
+  // 结构化克隆（postMessage）会把无原型字典变回普通对象：表头叫 constructor / toString 的列
+  // 在别的 sheet 里没有时，r.v["toString"] 会取到 Object.prototype 上的函数。
+  // 收到 Worker 的结果后必须先过一遍这里，恢复成无原型字典
+  function revive(t){
+    function d(o){
+      if(o == null) return o;
+      var out = dict(), ks = Object.keys(o);
+      for(var i = 0; i < ks.length; i++) out[ks[i]] = o[ks[i]];
+      return out;
+    }
+    for(var i = 0; i < t.rows.length; i++){
+      var r = t.rows[i];
+      r.v = d(r.v);
+      if(r.n) r.n = d(r.n);
+      if(r.dt) r.dt = d(r.dt);
+    }
+    return t;
+  }
+
   return {
     MAXROWS:MAXROWS, MAXTEXT:MAXTEXT, MAXCOLS:MAXCOLS, MAXCELLS:MAXCELLS, MAXENUM:MAXENUM,
     dict:dict, clip:clip, toNum:toNum, numOf:numOf,
     zipNames:zipNames, sniff:sniff, decodeText:decodeText, parseCSV:parseCSV,
     cellText:cellText, serialISO:serialISO, sheetGrid:sheetGrid, readFile:readFile,
-    norm:norm, locateHeader:locateHeader, buildTable:buildTable
+    norm:norm, locateHeader:locateHeader, buildTable:buildTable, parse:parse, revive:revive
   };
 })();
+
+// 在 Worker 里求值时（没有 document，有 postMessage）挂上消息处理；页面与 Node 测试里不做任何事。
+// 应用逻辑把 SheetJS 与本段脚本拼成 Blob 交给 Worker，见应用逻辑里的「读取表格」。
+if(typeof document === "undefined" && typeof self !== "undefined" && typeof self.postMessage === "function" &&
+   typeof self.importScripts === "function"){
+  self.onmessage = function(e){
+    var res;
+    try{ res = { ok:true, table: QRPData.parse(new Uint8Array(e.data.buf), self.XLSX, e.data.lang) }; }
+    catch(err){ res = { ok:false, message: String(err && err.message || err) }; }
+    self.postMessage(res);
+  };
+  self.postMessage({ ready:true });
+}
 </script>
 
 <!-- ===== 应用逻辑 ===== -->
@@ -4247,30 +4290,133 @@ var QRPData = (function(){
   }
 
   /* ------------------------------------------------------------ 读取表格 */
-  // 文件识别、编码判断、CSV / Excel 取值都在 QRPData（见上一段脚本的说明）
+  // 文件识别、编码判断、CSV / Excel 取值都在 QRPData（见上一段脚本的说明）。
+  // 解析放在 Web Worker 里跑：界面不冻结，可以随时取消；超过 PARSE_TIMEOUT 直接终止 Worker，
+  // 内存随之释放。Worker 的脚本就是页面里已有的 SheetJS 与数据解析模块两段原文，拼成 Blob
+  // 交给 Worker——不引入任何新代码，CSP 只多放行 worker-src blob: 与下面这一条 Trusted Types 策略。
+  // 浏览器不支持（或在 file:// 下不允许）blob Worker 时，退回主线程解析，功能不变。
+  var PARSE_TIMEOUT = 30000;
+  var SELF_SCRIPT = document.currentScript;
+  var workerSrc = null;     // 拼好的 Worker 脚本（首次解析时生成）
+  var workerOK = true;      // Worker 起不来就不再尝试，以后都在主线程解析
+  var parsing = null;       // 正在进行的解析：{ id, worker, timer }
+  var parseSeq = 0;
+
+  function scriptText(needle){
+    var ss = document.scripts;
+    for(var i = 0; i < ss.length; i++){
+      if(ss[i] !== SELF_SCRIPT && ss[i].text.indexOf(needle) >= 0) return ss[i].text;
+    }
+    return null;
+  }
+  // 只放行本页自己刚生成的那一个 blob: 地址，其它任何字符串都拒绝
+  var allowedWorkerURL = null;
+  var ttPolicy = null;
+  if(window.trustedTypes && window.trustedTypes.createPolicy){
+    try{
+      ttPolicy = window.trustedTypes.createPolicy("qrp-worker", {
+        createScriptURL: function(u){
+          if(u !== allowedWorkerURL) throw new TypeError("只允许本页生成的解析 Worker");
+          return u;
+        }
+      });
+    }catch(e){ ttPolicy = null; }
+  }
+  function startWorker(){
+    if(!workerOK || typeof Worker !== "function" || !window.Blob || !window.URL) return null;
+    if(workerSrc === null){
+      var xlsx = scriptText("xlsx.js (C) 2013-present SheetJS");
+      var data = scriptText("var QRPData = (function(){");
+      workerSrc = (xlsx && data) ? xlsx + "\n;\n" + data : "";
+    }
+    if(!workerSrc) return null;
+    var url = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
+    allowedWorkerURL = url;
+    try{ return { worker: new Worker(ttPolicy ? ttPolicy.createScriptURL(url) : url), url: url }; }
+    catch(e){ URL.revokeObjectURL(url); workerOK = false; return null; }
+    finally{ allowedWorkerURL = null; }
+  }
+
+  function stopParsing(){
+    if(!parsing) return;
+    clearTimeout(parsing.timer);
+    if(parsing.worker) parsing.worker.terminate();
+    if(parsing.url) URL.revokeObjectURL(parsing.url);
+    parsing = null;
+    $("cancelParse").classList.add("hide");
+  }
+
+  // 字节 → 表；done(err, table)。Worker 不可用时同步在主线程解析
+  function parseBytes(buf, done){
+    stopParsing();
+    var id = ++parseSeq, lang = navigator.language;
+    function mainThread(){
+      var t;
+      try{ t = QRPData.parse(new Uint8Array(buf), XLSX, lang); }catch(err){ done(err); return; }
+      done(null, t);
+    }
+    var w = startWorker();
+    if(!w){ mainThread(); return; }
+    var ready = false;
+    parsing = { id: id, worker: w.worker, url: w.url, timer: setTimeout(function(){
+      if(!parsing || parsing.id !== id) return;
+      stopParsing();
+      done(new Error("文件过于复杂，解析超过 " + PARSE_TIMEOUT / 1000 + " 秒，已停止（内存已释放）。" +
+                     "可以在 Excel 里删掉多余的 sheet / 空行列后另存再试"));
+    }, PARSE_TIMEOUT) };
+    $("cancelParse").classList.remove("hide");
+    w.worker.onmessage = function(e){
+      if(!parsing || parsing.id !== id) return;
+      var m = e.data;
+      if(m && m.ready){
+        ready = true;
+        URL.revokeObjectURL(w.url); parsing.url = null;
+        w.worker.postMessage({ buf: buf, lang: lang }, [buf]);   // 转移，不复制
+        return;
+      }
+      stopParsing();
+      if(m && m.ok) done(null, QRPData.revive(m.table));
+      else done(new Error(m && m.message || "无法解析该文件"));
+    };
+    w.worker.onerror = function(e){
+      if(e && e.preventDefault) e.preventDefault();
+      if(!parsing || parsing.id !== id) return;
+      stopParsing();
+      // 还没就绪就出错：是环境不允许 Worker（如 file:// 的限制），以后都退回主线程；
+      // 就绪之后出错（如内存不足）说明是文件本身的问题，不能再拿到主线程上重跑
+      if(!ready){ workerOK = false; mainThread(); }
+      else done(new Error("解析时出错（文件可能过大或已损坏）"));
+    };
+  }
+
+  $("cancelParse").addEventListener("click", function(){
+    if(!parsing) return;
+    stopParsing();
+    setStatus(rawRows.length ? "已取消解析，仍显示之前载入的表格" : "已取消解析", "warn");
+  });
+
   $("file").addEventListener("change", function(e){
     var f = e.target.files[0]; if(!f) return;
     showFileName(f.name);
     if(f.size > MAXFILE){
+      stopParsing();
       setStatus("文件过大（>"+Math.round(MAXFILE/1048576)+"MB），已拒绝读取", "err"); return;
     }
     setStatus("正在解析…", "");
     var reader = new FileReader();
     reader.onerror = function(){ setStatus("读取失败：无法访问该文件", "err"); };
     reader.onload = function(ev){
-      try{
-        var book = QRPData.readFile(new Uint8Array(ev.target.result), XLSX, navigator.language);
-        var t = QRPData.buildTable(book.grids);
-        if(t.rows.length===0) throw new Error("没有解析到任何数据行");
+      parseBytes(ev.target.result, function(err, t){
+        if(err){ setStatus("解析失败：" + err.message, "err"); return; }
+        if(t.rows.length===0){ setStatus("解析失败：没有解析到任何数据行", "err"); return; }
         cols = t.cols; rawRows = t.rows; keyCol = t.keyCol; keyHeader = t.keyHeader;
-        var truncated = book.truncated || t.truncated;
-        var warn = truncated || t.keyFallback || t.longKeys > 0;
+        var warn = t.truncated || t.keyFallback || t.longKeys > 0;
         setStatus("已读取 " + rawRows.length + " 行" +
-                  (book.enc === "gbk" ? "（按 GBK 编码读取）" : "") +
+                  (t.enc === "gbk" ? "（按 GBK 编码读取）" : "") +
                   (t.keyFallback ? "（未识别到 Key 列，已用第 1 列）" : "") +
                   (t.longKeys ? "（" + t.longKeys + " 行 Key 超过 " + QRPData.MAXTEXT +
                                 " 字符，这些行不出码）" : "") +
-                  (truncated ? "（表格过大，已按上限截断）" : ""),
+                  (t.truncated ? "（表格过大，已按上限截断）" : ""),
                   warn ? "warn" : "ok");
         loadedStatus = { text: $("statusText").textContent, kind: warn ? "warn" : "ok" };
         chipsExpanded = false;
@@ -4281,7 +4427,7 @@ var QRPData = (function(){
         closeDrawer();
         resetZoom();
         render();
-      }catch(err){ setStatus("解析失败：" + err.message, "err"); }
+      });
     };
     reader.readAsArrayBuffer(f);
   });

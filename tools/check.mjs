@@ -87,6 +87,37 @@ for (const s of scripts) {
   if (s.attrs.trim() !== '') fail(`<script${s.attrs}> 带属性：本页只允许无属性的内联脚本（不许外链）`);
 }
 
+// 去掉 JS 注释，但认得字符串、模板字符串和正则字面量：字符串里的 "/*"、"//" 不能被当成注释开头，
+// 否则一段字符串就能让后面几百行代码从检查里「消失」
+function stripComments(src) {
+  let out = '', i = 0, prev = '';            // prev：上一个有意义的字符，用来判断 / 是除号还是正则开头
+  const n = src.length;
+  const regexOK = () => prev === '' || /[(,=:[!&|?{};+\-*%<>~^]/.test(prev) ||
+    /\b(return|typeof|case|in|of|void|delete|throw|new|else|do)$/.test(out.trimEnd());
+  while (i < n) {
+    const c = src[i], d = src[i + 1];
+    if (c === '/' && d === '/') { while (i < n && src[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') { const e = src.indexOf('*/', i + 2); i = e < 0 ? n : e + 2; out += ' '; continue; }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < n && src[j] !== c) { if (src[j] === '\\') j++; j++; }
+      out += src.slice(i, j + 1); i = j + 1; prev = c; continue;
+    }
+    if (c === '/' && regexOK()) {
+      let j = i + 1, cls = false;
+      while (j < n && src[j] !== '\n' && (cls || src[j] !== '/')) {
+        if (src[j] === '\\') j++;
+        else if (src[j] === '[') cls = true;
+        else if (src[j] === ']') cls = false;
+        j++;
+      }
+      out += src.slice(i, j + 1); i = j + 1; prev = '/'; continue;
+    }
+    out += c; if (!/\s/.test(c)) prev = c; i++;
+  }
+  return out;
+}
+
 const sha = (s) => createHash('sha256').update(s, 'utf8').digest('base64');
 const found = [];
 for (const seg of SEGMENTS) {
@@ -128,9 +159,26 @@ for (const s of scripts) {
   }
 }
 
+/* ------------------------------------------------- 解析 Worker 的来源 */
+// Worker 只能在应用逻辑里创建一处，脚本是 SheetJS 与数据解析模块的原文（运行时从页面读出，
+// 与 CSP 哈希放行的是同一份），不许在代码里另写 Worker 脚本或从别处加载
+{
+  const own = found.filter((x) => x.own);
+  const code = (f) => stripComments(f.script.body);
+  const sites = own.flatMap((f) => [...code(f).matchAll(/new\s+(Shared)?Worker\s*\(/g)].map(() => f.label));
+  if (sites.length > 1 || sites.some((l) => l !== '应用逻辑（本项目）')) {
+    fail(`只允许在应用逻辑里创建一处 Worker，现在：${sites.join('、')}`);
+  }
+  for (const f of own) {
+    if (/importScripts\s*\(|new\s+SharedWorker|serviceWorker\s*\.\s*register/.test(code(f))) {
+      fail(`${f.label} 里出现了 importScripts / SharedWorker / Service Worker：解析 Worker 只能用页面里已登记的脚本`);
+    }
+  }
+}
+
 /* ------------------------------------------ 本项目代码不写 HTML 沉降点 */
 for (const f of found.filter((x) => x.own)) {
-  const code = f.script.body.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const code = stripComments(f.script.body);
   const bad = code.match(/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write(ln)?)\b/);
   if (bad) fail(`${f.label} 里出现了 ${bad[1]}：本项目约定零 HTML 写入（CSP 也开了 Trusted Types）`);
 }
@@ -160,8 +208,25 @@ const policy = "script-src " + found.map((f) => `'sha256-${f.hash}'`).join(' ');
       }
     }
     for (const need of ["default-src 'none'", "connect-src 'none'", "object-src 'none'",
-                        "base-uri 'none'", "form-action 'none'", "require-trusted-types-for 'script'"]) {
+                        "base-uri 'none'", "form-action 'none'", "require-trusted-types-for 'script'",
+                        "worker-src blob:"]) {
       if (!directives.includes(need)) fail(`CSP 缺少 ${need}`);
+    }
+    // Worker 只许用 blob:（解析 Worker 由页面里已登记的脚本原文拼成），不许放宽
+    for (const d of directives.filter((x) => /^worker-src\b/.test(x) && x !== 'worker-src blob:')) {
+      fail(`CSP 的 worker-src 只能是 blob:：${d}`);
+    }
+    // Trusted Types 策略名白名单必须与代码里 createPolicy 的名字完全一致，不许 allow-duplicates / 通配
+    const tt = directives.find((d) => /^trusted-types\b/.test(d));
+    const names = new Set();
+    for (const f of found.filter((x) => x.own)) {
+      for (const m of f.script.body.matchAll(/createPolicy\(\s*["']([^"']+)["']/g)) names.add(m[1]);
+    }
+    const listed = tt ? tt.split(/\s+/).slice(1) : [];
+    if (!tt) fail('CSP 缺少 trusted-types 策略名白名单');
+    else if (listed.some((n) => /^'|\*/.test(n))) fail(`trusted-types 只能列策略名：${tt}`);
+    else if ([...names].sort().join(' ') !== [...listed].sort().join(' ')) {
+      fail(`trusted-types 白名单（${listed.join(' ') || '空'}）与代码里创建的策略（${[...names].join(' ') || '无'}）不一致`);
     }
   }
 }
@@ -178,7 +243,9 @@ if (metaCsp !== null) {
     for (const re of h.others) if (!re.test(conf)) fail(`${h.name} 缺少响应头：${re.source}`);
     if (m[2] !== want) {
       if (FIX) {
-        writeFileSync(h.path, conf.replace(h.re, (_, a, b, c) => a + want + (c || '')));
+        // 用切片替换 CSP 那一段（不用替换串，也不依赖捕获组个数）
+        const at = m.index + m[1].length;
+        writeFileSync(h.path, conf.slice(0, at) + want + conf.slice(at + m[2].length));
         console.log(`已更新 ${h.name} 的 CSP`);
       } else {
         fail(`${h.name} 的 CSP 与 index.html 的 <meta> 不一致（应为 <meta> 的内容加 "; frame-ancestors 'none'"，` +

@@ -58,30 +58,133 @@
   }
 
   /* ------------------------------------------------------------ 读取表格 */
-  // 文件识别、编码判断、CSV / Excel 取值都在 QRPData（见上一段脚本的说明）
+  // 文件识别、编码判断、CSV / Excel 取值都在 QRPData（见上一段脚本的说明）。
+  // 解析放在 Web Worker 里跑：界面不冻结，可以随时取消；超过 PARSE_TIMEOUT 直接终止 Worker，
+  // 内存随之释放。Worker 的脚本就是页面里已有的 SheetJS 与数据解析模块两段原文，拼成 Blob
+  // 交给 Worker——不引入任何新代码，CSP 只多放行 worker-src blob: 与下面这一条 Trusted Types 策略。
+  // 浏览器不支持（或在 file:// 下不允许）blob Worker 时，退回主线程解析，功能不变。
+  var PARSE_TIMEOUT = 30000;
+  var SELF_SCRIPT = document.currentScript;
+  var workerSrc = null;     // 拼好的 Worker 脚本（首次解析时生成）
+  var workerOK = true;      // Worker 起不来就不再尝试，以后都在主线程解析
+  var parsing = null;       // 正在进行的解析：{ id, worker, timer }
+  var parseSeq = 0;
+
+  function scriptText(needle){
+    var ss = document.scripts;
+    for(var i = 0; i < ss.length; i++){
+      if(ss[i] !== SELF_SCRIPT && ss[i].text.indexOf(needle) >= 0) return ss[i].text;
+    }
+    return null;
+  }
+  // 只放行本页自己刚生成的那一个 blob: 地址，其它任何字符串都拒绝
+  var allowedWorkerURL = null;
+  var ttPolicy = null;
+  if(window.trustedTypes && window.trustedTypes.createPolicy){
+    try{
+      ttPolicy = window.trustedTypes.createPolicy("qrp-worker", {
+        createScriptURL: function(u){
+          if(u !== allowedWorkerURL) throw new TypeError("只允许本页生成的解析 Worker");
+          return u;
+        }
+      });
+    }catch(e){ ttPolicy = null; }
+  }
+  function startWorker(){
+    if(!workerOK || typeof Worker !== "function" || !window.Blob || !window.URL) return null;
+    if(workerSrc === null){
+      var xlsx = scriptText("xlsx.js (C) 2013-present SheetJS");
+      var data = scriptText("var QRPData = (function(){");
+      workerSrc = (xlsx && data) ? xlsx + "\n;\n" + data : "";
+    }
+    if(!workerSrc) return null;
+    var url = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
+    allowedWorkerURL = url;
+    try{ return { worker: new Worker(ttPolicy ? ttPolicy.createScriptURL(url) : url), url: url }; }
+    catch(e){ URL.revokeObjectURL(url); workerOK = false; return null; }
+    finally{ allowedWorkerURL = null; }
+  }
+
+  function stopParsing(){
+    if(!parsing) return;
+    clearTimeout(parsing.timer);
+    if(parsing.worker) parsing.worker.terminate();
+    if(parsing.url) URL.revokeObjectURL(parsing.url);
+    parsing = null;
+    $("cancelParse").classList.add("hide");
+  }
+
+  // 字节 → 表；done(err, table)。Worker 不可用时同步在主线程解析
+  function parseBytes(buf, done){
+    stopParsing();
+    var id = ++parseSeq, lang = navigator.language;
+    function mainThread(){
+      var t;
+      try{ t = QRPData.parse(new Uint8Array(buf), XLSX, lang); }catch(err){ done(err); return; }
+      done(null, t);
+    }
+    var w = startWorker();
+    if(!w){ mainThread(); return; }
+    var ready = false;
+    parsing = { id: id, worker: w.worker, url: w.url, timer: setTimeout(function(){
+      if(!parsing || parsing.id !== id) return;
+      stopParsing();
+      done(new Error("文件过于复杂，解析超过 " + PARSE_TIMEOUT / 1000 + " 秒，已停止（内存已释放）。" +
+                     "可以在 Excel 里删掉多余的 sheet / 空行列后另存再试"));
+    }, PARSE_TIMEOUT) };
+    $("cancelParse").classList.remove("hide");
+    w.worker.onmessage = function(e){
+      if(!parsing || parsing.id !== id) return;
+      var m = e.data;
+      if(m && m.ready){
+        ready = true;
+        URL.revokeObjectURL(w.url); parsing.url = null;
+        w.worker.postMessage({ buf: buf, lang: lang }, [buf]);   // 转移，不复制
+        return;
+      }
+      stopParsing();
+      if(m && m.ok) done(null, QRPData.revive(m.table));
+      else done(new Error(m && m.message || "无法解析该文件"));
+    };
+    w.worker.onerror = function(e){
+      if(e && e.preventDefault) e.preventDefault();
+      if(!parsing || parsing.id !== id) return;
+      stopParsing();
+      // 还没就绪就出错：是环境不允许 Worker（如 file:// 的限制），以后都退回主线程；
+      // 就绪之后出错（如内存不足）说明是文件本身的问题，不能再拿到主线程上重跑
+      if(!ready){ workerOK = false; mainThread(); }
+      else done(new Error("解析时出错（文件可能过大或已损坏）"));
+    };
+  }
+
+  $("cancelParse").addEventListener("click", function(){
+    if(!parsing) return;
+    stopParsing();
+    setStatus(rawRows.length ? "已取消解析，仍显示之前载入的表格" : "已取消解析", "warn");
+  });
+
   $("file").addEventListener("change", function(e){
     var f = e.target.files[0]; if(!f) return;
     showFileName(f.name);
     if(f.size > MAXFILE){
+      stopParsing();
       setStatus("文件过大（>"+Math.round(MAXFILE/1048576)+"MB），已拒绝读取", "err"); return;
     }
     setStatus("正在解析…", "");
     var reader = new FileReader();
     reader.onerror = function(){ setStatus("读取失败：无法访问该文件", "err"); };
     reader.onload = function(ev){
-      try{
-        var book = QRPData.readFile(new Uint8Array(ev.target.result), XLSX, navigator.language);
-        var t = QRPData.buildTable(book.grids);
-        if(t.rows.length===0) throw new Error("没有解析到任何数据行");
+      parseBytes(ev.target.result, function(err, t){
+        if(err){ setStatus("解析失败：" + err.message, "err"); return; }
+        if(t.rows.length===0){ setStatus("解析失败：没有解析到任何数据行", "err"); return; }
         cols = t.cols; rawRows = t.rows; keyCol = t.keyCol; keyHeader = t.keyHeader;
-        var truncated = book.truncated || t.truncated;
-        var warn = truncated || t.keyFallback || t.longKeys > 0;
+        var warn = t.truncated || t.keyFallback || t.longKeys > 0;
         setStatus("已读取 " + rawRows.length + " 行" +
-                  (book.enc === "gbk" ? "（按 GBK 编码读取）" : "") +
+                  (t.enc === "gbk" ? "（按 GBK 编码读取）" : "") +
                   (t.keyFallback ? "（未识别到 Key 列，已用第 1 列）" : "") +
                   (t.longKeys ? "（" + t.longKeys + " 行 Key 超过 " + QRPData.MAXTEXT +
                                 " 字符，这些行不出码）" : "") +
-                  (truncated ? "（表格过大，已按上限截断）" : ""),
+                  (t.truncated ? "（表格过大，已按上限截断）" : ""),
                   warn ? "warn" : "ok");
         loadedStatus = { text: $("statusText").textContent, kind: warn ? "warn" : "ok" };
         chipsExpanded = false;
@@ -92,7 +195,7 @@
         closeDrawer();
         resetZoom();
         render();
-      }catch(err){ setStatus("解析失败：" + err.message, "err"); }
+      });
     };
     reader.readAsArrayBuffer(f);
   });

@@ -65,18 +65,19 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 
 **已做的防护**，每条都用构造的攻击样例实测过，不是只读代码下的结论：
 
-- CSP 的 `script-src` **只放行页面里 6 段脚本各自的 SHA-256**，没有 `'unsafe-inline'`。就算页面被插进一段别的脚本，浏览器也会拒绝执行（实测拦截并报 CSP 违规）。改过任何一段脚本都要运行 `node tools/check.mjs --fix` 更新哈希，CI 会核对。
+- CSP 的 `script-src` **只放行页面里 6 段脚本各自的 SHA-256**，没有 `'unsafe-inline'`。就算页面被插进一段别的脚本，浏览器也会拒绝执行（实测拦截并报 CSP 违规）。改过任何一段脚本都要运行 `node build.mjs` 重新生成页面与哈希，CI 会核对。
 - 全项目**零 `innerHTML` 写入**，表格内容只走 DOM 文本节点；CSP 额外开启 `require-trusted-types-for 'script'`，从平台层面堵死这类写入。含 `<img onerror>` / `<script>` / `<svg onload>` 的表格实测全部按纯文本打印。`tools/check.mjs` 会在 CI 里检查本项目代码中没有 `innerHTML` 等写入。
-- 以表格内容为键的字典一律 `Object.create(null)`。表头与取值均为 `__proto__` / `constructor` 的表格实测 `Object.prototype` 零变化。
+- 以表格内容为键的字典一律 `Object.create(null)`（解析结果从 Worker 传回时会变成普通对象，收到后先恢复成无原型字典）。表头与取值均为 `__proto__` / `constructor` 的表格实测 `Object.prototype` 零变化。
+- **文件在 Web Worker 里解析**：界面不冻结，解析时可以点「取消解析」；超过 30 秒自动终止 Worker，内存随之释放。Worker 的脚本就是页面里已经被 CSP 哈希放行的 SheetJS 与数据解析模块原文，拼成 `blob:` 地址交给 Worker；CSP 只为此多放行 `worker-src blob:`，Trusted Types 也只多一条名为 `qrp-worker` 的策略，且它只接受页面刚生成的那一个地址。浏览器不支持（或 `file://` 下不允许）时自动退回主线程解析。`tools/check.mjs` 检查 Worker 只在一处创建、策略名与 CSP 白名单一致。
 - SheetJS 用 0.20.3，已含 [CVE-2023-30533](https://cdn.sheetjs.com/advisories/CVE-2023-30533)（原型污染）与 [CVE-2024-22363](https://cdn.sheetjs.com/advisories/CVE-2024-22363)（ReDoS）修复。
 - 超大表格展开前先夹到限额内——否则一个只有 2 个真实单元格的几 KB 文件可以声明 2560 万格（要 12.3 秒 / 463 MB），xlsx 最大能声明 170 亿格。这个预算由所有 sheet 共用，几 KB 的文件塞几百个 sheet 也放大不了。
 - 防点击劫持：页面被嵌进别人的 iframe 时不显示界面，只提示「请直接打开」（含禁用脚本的沙箱 iframe）。
 - 表头与非 Key 单元格截断到 300 字符；Key 超长按上面说的整行报错。
 
-**两点如实说明**，是浏览器与 GitHub Pages 的固有限制，日常使用没有实际影响：
+**两点如实说明**，日常使用没有实际影响：
 
 - 在 GitHub Pages 上，防嵌入靠的是页面里的脚本判断，不是 `frame-ancestors` 响应头——它写在 `<meta>` 里不生效，而 Pages 不允许自定义响应头。要在协议层堵死，用下面「部署」里的 Cloudflare Pages 或内网 nginx：响应头带 `frame-ancestors 'none'`，浏览器直接拒绝嵌入，页面脚本判断仍保留作兜底。
-- 压缩炸弹没有额外处理：实测一个 812 KB 的 xlsx 解压出 800 MB，约 2.4 秒正常结束，峰值内存约 0.9 GB。属自伤范畴（你自己选择打开的文件），关掉标签页即可释放。
+- 压缩炸弹：一个几百 KB 的 xlsx 可以解压出几百 MB。解析在 Worker 里进行，界面不受影响，可随时取消，30 秒后自动终止并释放内存；但在终止之前，那个 Worker 仍会占用相应的内存。属自伤范畴（你自己选择打开的文件）。
 
 **脚本指纹**（对 `<script>` 与 `</script>` 之间的全部内容按 UTF-8 计算，含首尾换行——与页面 `<meta>` 里 CSP 的哈希是同一个值，可以直接对照）：
 
@@ -86,8 +87,8 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 | SheetJS xlsx 0.20.3 | 951,973 | `qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=` |
 | qrcode.js (Kazuhiko Arase) | 56,695 | `SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=` |
 | 码制模块（本项目） | 20,467 | `R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=` |
-| 数据解析模块（本项目） | 21,823 | `1UBUaEfyKM75uZu3LqUU9AuMrrR9a8Or+lZgf1P0L0Y=` |
-| 应用逻辑（本项目） | 50,350 | `BfQKCTv/VXzXJ/QRJUzDo4lTWBDLUqWlrnWXaWDntwo=` |
+| 数据解析模块（本项目） | 23,623 | `zpRz78P3KmLsONAButf1FkbeuTKWWSpX/aTmsa2WlEs=` |
+| 应用逻辑（本项目） | 54,891 | `PQqw0qcA5PUbNQFYTaV4KXOHHZxW6RlMvBOBvIgUiUk=` |
 
 > SheetJS 这份取自 npm 的 `@e965/xlsx` 镜像而非官方 <https://cdn.sheetjs.com>；版本号高于两个 CVE 的修复版本，也已用恶意文件实测未复现原型污染。若有供应链合规要求，建议自行从官方源替换同版本文件。两个第三方库的哈希钉在 `tools/check.mjs` 里，被改动一个字节 CI 都会失败。（旧版 README 记录的是去掉首尾换行后的值 `2HJ+3EsM…` / `uAoMx2wD…`，内容相同。）
 

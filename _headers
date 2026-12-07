@@ -2,7 +2,7 @@
 # Content-Security-Policy 与 index.html 里 <meta> 的那条逐字相同，只多了 frame-ancestors；
 # 改过脚本后运行 node tools/check.mjs --fix 会一并更新，CI 会核对两者一致。
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'sha256-sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=' 'sha256-qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=' 'sha256-SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=' 'sha256-R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=' 'sha256-1UBUaEfyKM75uZu3LqUU9AuMrrR9a8Or+lZgf1P0L0Y=' 'sha256-BfQKCTv/VXzXJ/QRJUzDo4lTWBDLUqWlrnWXaWDntwo='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src 'none'; require-trusted-types-for 'script'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'sha256-sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=' 'sha256-qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=' 'sha256-SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=' 'sha256-R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=' 'sha256-zpRz78P3KmLsONAButf1FkbeuTKWWSpX/aTmsa2WlEs=' 'sha256-PQqw0qcA5PUbNQFYTaV4KXOHHZxW6RlMvBOBvIgUiUk='; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src blob:; require-trusted-types-for 'script'; trusted-types qrp-worker; frame-ancestors 'none'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

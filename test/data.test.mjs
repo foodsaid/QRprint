@@ -282,6 +282,22 @@ section('展开预算（所有 sheet 共用）');
   ok('预算内的数据照常读出', t.rows.length >= 1 && t.rows[0].item === 'x0', t.rows.slice(0, 2));
 }
 
+section('Worker 传回的结果（结构化克隆后恢复无原型字典）');
+{
+  const t = D.parse(enc('Key,constructor,toString\nA,1,x\n'), XLSX, 'en');
+  eq('parse 带上编码与截断标记', [t.enc, t.truncated], ['utf-8', false]);
+  const c = structuredClone(t);
+  ok('克隆后变成普通对象（这正是要修的问题）', Object.getPrototypeOf(c.rows[0].v) === Object.prototype);
+  D.revive(c);
+  ok('revive 后是无原型字典', Object.getPrototypeOf(c.rows[0].v) === null);
+  eq('取值不变', [c.rows[0].v.constructor, c.rows[0].v.toString], ['1', 'x']);
+  ok('不存在的列取到 undefined 而不是原型上的函数', c.rows[0].v.hasOwnProperty === undefined);
+  const x = D.parse(new Uint8Array(book({ A1: { t: 's', v: 'Key' }, B1: { t: 's', v: 'Q' }, A2: { t: 's', v: 'K' },
+                                          B2: { t: 'n', v: 5, z: '0.0' } })), XLSX, 'en');
+  const y = D.revive(structuredClone(x));
+  ok('数值与日期字典也恢复', Object.getPrototypeOf(y.rows[0].n) === null && y.rows[0].n.Q === 5 && y.rows[0].v.Q === '5.0');
+}
+
 console.log('\n---------------------------------------------');
 console.log(`通过 ${pass} 项，失败 ${fail} 项`);
 process.exit(fail ? 1 : 0);

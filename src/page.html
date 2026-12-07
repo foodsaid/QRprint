@@ -14,7 +14,7 @@
      require-trusted-types-for：本页不存在任何 innerHTML/outerHTML 写入，开启后
      即使将来误加一处把单元格内容当 HTML 写入的代码，也会被浏览器直接拦下。 -->
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src {{script-hashes}}; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src 'none'; require-trusted-types-for 'script'">
+      content="default-src 'none'; script-src {{script-hashes}}; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src blob:; require-trusted-types-for 'script'; trusted-types qrp-worker">
 <meta name="referrer" content="no-referrer">
 <title>QRprint · Excel 批量二维码标签打印</title>
 <!-- 防点击劫持：frame-ancestors 写在 <meta> 里不生效、GitHub Pages 又不能设响应头，
@@ -653,6 +653,7 @@ html:not(.top) .framed{ display:block; }
             <span class="s">支持 .xlsx / .xls / .csv，最大 60 MB</span>
             <span class="fname hide" id="fileName"></span>
           </label>
+          <button class="btn ghost block sm hide" id="cancelParse" type="button">取消解析</button>
           <p class="hint">
             表头需要有一列作为 <b>Key</b>（<code>Key</code> / <code>Item No.</code> / <code>物料号</code> /
             <code>编号</code> / <code>Code</code> 等写法都能自动识别；实在认不出会退回用第 1 列）。
