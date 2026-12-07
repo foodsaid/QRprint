@@ -162,6 +162,16 @@ node test/data.test.mjs
 
 都直接从 `index.html` 里抠代码来跑，所以仓库不存第二份源码、也不需要构建。`codes` 609 项，覆盖 Code 128 的图案表不变量与编解码往返、DataMatrix 的 RS 校验子归零（52×52 按交错块分别校验） / 全尺寸放置双射性 / 位图往返、以及输出 SVG 无外部引用。`gs1.test.mjs` 跑的是姊妹项目 [qrbarcode](https://github.com/foodsaid/qrbarcode) 的同一份 GS1 测试向量（`test/gs1_vectors.json`，CI 会核对与上游逐字节相同），保证两边生成的 Digital Link 和元素串完全一致；GS1 DataMatrix 以 FNC1 开头、变长字段之间用 FNC1 分隔，交叉解码要求 zxing-cpp 识别为 `]d2`。`data` 覆盖 CSV / xlsx / xls 的取值是否与表格显示一致、日期单元格（含 1904 日期系统）、Key 超长报错、文件类型白名单、编码识别、展开预算与原型污染。CI 还会用无头 Chrome 打开页面，确认脚本在 CSP 下真的跑起来了。
 
+**浏览器端到端测试**（`test/e2e/`）补上 Node 测不到的部分：真实的文件上传与 DOM 渲染（码图 alt 与标签文字逐个核对）、CSP 拦截注入脚本、iframe 嵌入（含 `_headers` 响应头生效时浏览器直接拒绝）、HTML / ODS 被拒、3 万行筛选性能、「打印全部」分批生成不冻结界面与超过 5000 枚的分批提示。依赖 `playwright-core`（只是驱动，不下载浏览器，用本机的 Chrome；`CHROME_PATH` 可指定路径），测试数据用 SheetJS 当场生成：
+
+```bash
+npm ci
+```
+
+```bash
+npm run test:e2e
+```
+
 **真实解码器交叉验证**：CI 里把页面实际生成的二维码、Code 128、DataMatrix 导出成模块矩阵，交给与本项目毫无共同代码的 [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp) 解码，逐个核对内容、码制和纠错等级（`test/crosscheck/`）。本地运行：
 
 ```bash

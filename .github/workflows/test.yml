@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+# 排查记录（#10）：#8 推送 72d34c2 后 pull_request 的 Tests 迟到了约 13 分钟（00:55 推送，01:08 才排队），
+# 期间没有被取消的运行，说明是 GitHub 事件投递延迟，不是这里的 concurrency 取消了它。
+# 再遇到时先看 Actions 页有没有 cancelled 的运行；没有就等一等或用 workflow_dispatch 补跑。
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -70,6 +73,24 @@ jobs:
       run: node test/crosscheck/export.mjs > symbols.json
     - name: 用 zxing-cpp 解码对照
       run: python test/crosscheck/decode.py symbols.json
+
+  e2e:
+    name: 浏览器端到端测试
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+      with:
+        node-version: '22'
+    # 版本与完整性由 package-lock.json 锁定；playwright-core 不会下载浏览器
+    - name: 安装测试依赖（npm ci）
+      run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: 端到端测试（用 runner 自带的 Google Chrome）
+      env:
+        CHROME_PATH: /usr/bin/google-chrome
+      run: npm run test:e2e
 
   deploy:
     name: 部署配置（nginx 响应头）

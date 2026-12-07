@@ -44,3 +44,13 @@ updates:
       default-days: 14
     commit-message:
       prefix: "deploy(deps)"
+
+  # 端到端测试的开发依赖（package.json / package-lock.json）
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "test(deps)"

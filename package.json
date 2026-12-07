@@ -1,0 +1,13 @@
+{
+  "name": "qrprint",
+  "private": true,
+  "description": "页面本身不需要 npm：这里只登记浏览器端到端测试用的开发依赖（npm ci 安装，版本与完整性由 package-lock.json 锁定）",
+  "license": "MIT",
+  "scripts": {
+    "test:e2e": "node --test --test-concurrency=1 --test-reporter=spec \"test/e2e/*.test.mjs\""
+  },
+  "devDependencies": {
+    "@e965/xlsx": "0.20.3",
+    "playwright-core": "1.63.0"
+  }
+}
