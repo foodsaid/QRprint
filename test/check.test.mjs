@@ -40,7 +40,7 @@ function expect(name, html, re, headers, nginx) {
   if (good) pass++;
   else { fail++; console.log('  FAIL:', name, '\n' + r.out.split('\n').slice(-6).join('\n')); }
 }
-// 插到文档真正的 </body> 前（SheetJS 源码里也有字面量 "</body>"，不能用 replace 找第一个）
+// 插到文档真正的 </body> 前（脚本里可能也有字面量 "</body>"，不能用 replace 找第一个）
 const beforeBody = (s) => {
   const at = ORIG.lastIndexOf('</body>');
   return ORIG.slice(0, at) + s + '\n' + ORIG.slice(at);
@@ -60,7 +60,7 @@ expect('用 --!> 提前结束注释，藏一个事件属性',
 expect('javascript: 链接', beforeBody('<a href="javascript:alert(1)">x</a>'), /javascript:/);
 expect('改了一个字节的应用逻辑（CSP 哈希对不上）',
        ORIG.replace('function radio(name){', () => 'function radio(name ){'), /script-src 与脚本实际哈希不一致/);
-expect('改了第三方库', ORIG.replace('/*! xlsx.js (C) 2013-present SheetJS', () => '/*! xlsx.js (C) 2013-present SheetJs'), /SheetJS xlsx 0\.20\.3 的内容变了/);
+expect('改了第三方库', ORIG.replace('QR Code Generator for JavaScript', () => 'QR Code Generator for JavaScripT'), /qrcode\.js .*的内容变了/);
 expect('恢复 unsafe-inline', ORIG.replace("script-src 'sha256-", () => "script-src 'unsafe-inline' 'sha256-"), /unsafe-inline/);
 expect('去掉 Trusted Types', ORIG.replace("; require-trusted-types-for 'script'", () => ''), /require-trusted-types-for/);
 expect('项目代码写 innerHTML',

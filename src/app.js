@@ -1,7 +1,7 @@
 /* =====================================================================
    QRprint — 应用逻辑（单文件内联）
    ---------------------------------------------------------------------
-   全程在浏览器内运行：表格解析（SheetJS）、二维码（qrcode.js）、
+   全程在浏览器内运行：表格解析（QRPData）、二维码（qrcode.js）、
    Code 128 与 DataMatrix（QRPCodes）都是内联依赖，
    页面用 CSP 禁止了一切网络请求，数据不上传、不落盘。
 
@@ -60,8 +60,8 @@
   /* ------------------------------------------------------------ 读取表格 */
   // 文件识别、编码判断、CSV / Excel 取值都在 QRPData（见上一段脚本的说明）。
   // 解析放在 Web Worker 里跑：界面不冻结，可以随时取消；超过 PARSE_TIMEOUT 直接终止 Worker，
-  // 内存随之释放。Worker 的脚本就是页面里已有的 SheetJS 与数据解析模块两段原文，拼成 Blob
-  // 交给 Worker——不引入任何新代码，CSP 只多放行 worker-src blob: 与下面这一条 Trusted Types 策略。
+  // 内存随之释放。Worker 的脚本就是页面里已有的数据解析模块原文，做成 Blob 交给 Worker——
+  // 不引入任何新代码，CSP 只多放行 worker-src blob: 与下面这一条 Trusted Types 策略。
   // 浏览器不支持（或在 file:// 下不允许）blob Worker 时，退回主线程解析，功能不变。
   var PARSE_TIMEOUT = 30000;
   var SELF_SCRIPT = document.currentScript;
@@ -92,11 +92,7 @@
   }
   function startWorker(){
     if(!workerOK || typeof Worker !== "function" || !window.Blob || !window.URL) return null;
-    if(workerSrc === null){
-      var xlsx = scriptText("xlsx.js (C) 2013-present SheetJS");
-      var data = scriptText("var QRPData = (function(){");
-      workerSrc = (xlsx && data) ? xlsx + "\n;\n" + data : "";
-    }
+    if(workerSrc === null) workerSrc = scriptText("var QRPData = (function(){") || "";
     if(!workerSrc) return null;
     var url = URL.createObjectURL(new Blob([workerSrc], { type: "text/javascript" }));
     allowedWorkerURL = url;
@@ -120,8 +116,7 @@
     var id = ++parseSeq, lang = navigator.language;
     function mainThread(){
       var t;
-      try{ t = QRPData.parse(new Uint8Array(buf), XLSX, lang); }catch(err){ done(err); return; }
-      done(null, t);
+      QRPData.parse(new Uint8Array(buf), lang).then(function(t){ done(null, t); }, function(err){ done(err); });
     }
     var w = startWorker();
     if(!w){ mainThread(); return; }

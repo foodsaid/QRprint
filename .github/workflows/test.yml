@@ -47,8 +47,13 @@ jobs:
         test -n "$src"
         curl -fsSL "https://raw.githubusercontent.com/foodsaid/qrbarcode/${src}/tests/gs1_vectors.json" -o upstream.json
         cmp upstream.json test/gs1_vectors.json
-    - name: 数据解析自测（CSV / Excel 取值、文件白名单、上限）
+    # data / numfmt 用 SheetJS 造 xlsx 并做对照（只是测试的开发依赖，页面里没有它）
+    - name: 安装测试依赖（npm ci，版本与完整性由 package-lock.json 锁定）
+      run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: 数据解析自测（CSV / xlsx 取值、真实软件样本、文件白名单、上限）
       run: node test/data.test.mjs
+    - name: 数字格式对照（页面自己的格式化 ↔ SheetJS SSF，约 200 万组）
+      run: node test/numfmt.test.mjs
     - name: 真实浏览器冒烟（只靠 CSP 哈希放行，脚本能否跑起来）
       run: |
         dom=$(google-chrome --headless=new --disable-gpu --no-sandbox --dump-dom "file://$GITHUB_WORKSPACE/index.html")

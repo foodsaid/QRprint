@@ -1,7 +1,9 @@
 /* 端到端：码里的内容 = 表格里看到的内容（真实的文件上传与 DOM 渲染） */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { launch, serve, openApp, load, labels, rerender, pick, xlsxBook, xlsxRows, serial } from './helpers.mjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { launch, ROOT, serve, openApp, load, labels, rerender, pick, xlsxBook, xlsxRows, serial } from './helpers.mjs';
 
 let browser, srv, page;
 before(async () => { browser = await launch(); srv = await serve(); });
@@ -101,4 +103,17 @@ test('xlsx：纯文本表头也能读（aoa）', async () => {
   assert.equal(st.kind, 'ok', st.text);
   const ls = await labels(page);
   assert.deepEqual(ls.map((l) => [l.alt, l.t2]), [['A-1', '螺丝'], ['A-2', '螺母']]);
+});
+
+test('LibreOffice 写出的 xlsx 照常读取；.xls 明确提示另存为 xlsx', async () => {
+  const fx = (f) => readFileSync(join(ROOT, 'test', 'fixtures', f));
+  let st = await load(page, 'libreoffice.xlsx', fx('libreoffice.xlsx'));
+  assert.equal(st.kind, 'ok', st.text);
+  assert.equal(st.text, '已读取 5 行');
+  const ls = await labels(page);
+  assert.deepEqual(ls.map((l) => l.alt), ['000123', '000124', '100000', 'B-1', 'B-2']);
+  assert.deepEqual(ls.map((l) => l.t2), ['螺丝 M3', '螺母 & 垫片 <M3>', 'Ünïcödé — 中文', undefined, undefined].map((x) => x ?? null));
+  st = await load(page, 'old.xls', fx('libreoffice.xls'));
+  assert.equal(st.kind, 'err');
+  assert.match(st.text, /不支持 \.xls.*另存为」\.xlsx/);
 });

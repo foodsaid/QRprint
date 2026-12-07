@@ -9,7 +9,7 @@
      node tools/check.mjs --fix    改完脚本后跑一次，自动更新 CSP、README 与部署配置里的响应头
 
    另外几项硬性检查（--fix 也不会替你放过）：
-   · 两个第三方库（SheetJS、qrcode.js）的哈希钉死在下面，升级时必须有意识地改这里；
+   · 第三方库（qrcode.js）的哈希钉死在下面，升级时必须有意识地改这里；
    · 页面里每一段 <script> 都必须是下表登记过的，不允许外链脚本；
    · 不允许内联事件属性（onclick= 之类）与 javascript: 链接——CSP 会拦下它们；
    · 本项目自己的代码里不允许出现 innerHTML / outerHTML / insertAdjacentHTML / document.write。
@@ -46,10 +46,8 @@ const FIX = process.argv.includes('--fix');
 const SEGMENTS = [
   { label: '防嵌入检测（本项目）', marker: '<!-- 防点击劫持', own: true },
   // 哈希对 <script> 与 </script> 之间的全部文本计算（含首尾换行，与浏览器算 CSP 哈希的口径一致）。
-  // 去掉首尾换行后分别是 2HJ+3EsM…NQg= 与 uAoMx2wD…cbg=，即旧版 README 记录的值，内容未变
-  { label: 'SheetJS xlsx 0.20.3', marker: '<!-- ===== 内联依赖 1/2',
-    pin: 'qFyK9jreW+PVLclSCl29kHp+jEduqLp5FUaVPgN263Y=' },
-  { label: 'qrcode.js (Kazuhiko Arase)', marker: '<!-- ===== 内联依赖 2/2',
+  // 去掉首尾换行后是 uAoMx2wD…cbg=，即旧版 README 记录的值，内容未变
+  { label: 'qrcode.js (Kazuhiko Arase)', marker: '<!-- ===== 内联依赖：qrcode.js',
     pin: 'SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=' },
   { label: '码制模块（本项目）', marker: '<!-- ===== 码制模块', own: true },
   { label: '数据解析模块（本项目）', marker: '<!-- ===== 数据解析模块', own: true },
@@ -160,7 +158,7 @@ for (const s of scripts) {
 }
 
 /* ------------------------------------------------- 解析 Worker 的来源 */
-// Worker 只能在应用逻辑里创建一处，脚本是 SheetJS 与数据解析模块的原文（运行时从页面读出，
+// Worker 只能在应用逻辑里创建一处，脚本是数据解析模块的原文（运行时从页面读出，
 // 与 CSP 哈希放行的是同一份），不许在代码里另写 Worker 脚本或从别处加载
 {
   const own = found.filter((x) => x.own);

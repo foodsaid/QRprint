@@ -641,7 +641,7 @@ html:not(.top) .framed{ display:block; }
         <summary class="sect-hd"><span class="step">1</span>载入表格</summary>
         <div class="sect-bd">
           <label class="drop" id="drop">
-            <input type="file" id="file" accept=".xlsx,.xls,.csv">
+            <input type="file" id="file" accept=".xlsx,.xlsm,.xls,.csv">
             <span class="ico" aria-hidden="true">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                    stroke-linecap="round" stroke-linejoin="round">
@@ -650,7 +650,7 @@ html:not(.top) .framed{ display:block; }
               </svg>
             </span>
             <span class="t">点击选择文件</span>
-            <span class="s">支持 .xlsx / .xls / .csv，最大 60 MB</span>
+            <span class="s">支持 .xlsx / .csv，最大 60 MB（.xls 请先另存为 .xlsx）</span>
             <span class="fname hide" id="fileName"></span>
           </label>
           <button class="btn ghost block sm hide" id="cancelParse" type="button">取消解析</button>
@@ -926,13 +926,7 @@ html:not(.top) .framed{ display:block; }
   </div>
 </div>
 
-<!-- ===== 内联依赖 1/2：SheetJS xlsx 0.20.3（Apache-2.0）https://sheetjs.com ===== -->
-<script>
-/* SheetJS xlsx 0.20.3 (npm @e965/xlsx mirror of official build) */
-<!-- @include vendor/xlsx.full.min.js -->
-</script>
-
-<!-- ===== 内联依赖 2/2：qrcode.js by Kazuhiko Arase（MIT）http://www.d-project.com ===== -->
+<!-- ===== 内联依赖：qrcode.js by Kazuhiko Arase（MIT）http://www.d-project.com ===== -->
 <script>
 <!-- @include vendor/qrcode.js -->
 </script>

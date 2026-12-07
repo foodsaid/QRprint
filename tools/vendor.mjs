@@ -14,7 +14,6 @@ import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = [
-  { file: 'vendor/xlsx.full.min.js', pkg: '@e965/xlsx', path: 'dist/xlsx.full.min.js' },
   { file: 'vendor/qrcode.js', pkg: 'qrcode-generator', path: 'dist/qrcode.js' },
 ];
 
