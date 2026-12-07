@@ -1,13 +1,17 @@
 {
   "name": "qrprint",
   "private": true,
-  "description": "页面本身不需要 npm：这里只登记浏览器端到端测试用的开发依赖（npm ci 安装，版本与完整性由 package-lock.json 锁定）",
+  "description": "页面本身不需要 npm，构建也不依赖 npm。这里登记：① vendor/ 里两个内联库的来源版本（Dependabot 据此提醒升级，tools/vendor.mjs 核对逐字节一致）；② 浏览器端到端测试用的 playwright-core。npm ci 安装，版本与完整性由 package-lock.json 锁定",
   "license": "MIT",
   "scripts": {
+    "build": "node build.mjs",
+    "check": "node tools/check.mjs",
+    "check:vendor": "node tools/vendor.mjs",
     "test:e2e": "node --test --test-concurrency=1 --test-reporter=spec \"test/e2e/*.test.mjs\""
   },
   "devDependencies": {
     "@e965/xlsx": "0.20.3",
-    "playwright-core": "1.63.0"
+    "playwright-core": "1.63.0",
+    "qrcode-generator": "2.0.4"
   }
 }

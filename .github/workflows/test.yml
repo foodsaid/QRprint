@@ -30,6 +30,8 @@ jobs:
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
       with:
         node-version: '22'
+    - name: 提交的 index.html 就是 src/ 与 vendor/ 构建出来的
+      run: node build.mjs --check
     - name: CSP 哈希 / README 指纹 / 零 HTML 写入 核对
       run: node tools/check.mjs
     - name: 核对脚本自身能识破篡改（</script >、--!> 等写法）
@@ -87,6 +89,8 @@ jobs:
     # 版本与完整性由 package-lock.json 锁定；playwright-core 不会下载浏览器
     - name: 安装测试依赖（npm ci）
       run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: vendor/ 与 package.json 登记的 npm 版本逐字节一致
+      run: node tools/vendor.mjs
     - name: 端到端测试（用 runner 自带的 Google Chrome）
       env:
         CHROME_PATH: /usr/bin/google-chrome

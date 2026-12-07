@@ -1,8 +1,8 @@
 /* =====================================================================
    数据解析模块（QRPData）的离线验证
    ---------------------------------------------------------------------
-   与 codes.test.mjs 一样，直接从 ../index.html 里抠出 SheetJS 与数据解析模块来跑，
-   不复制源码、不需要构建。
+   直接读 ../vendor/xlsx.full.min.js 与 ../src/data.js（构建进 index.html 的同一份源码）来跑；
+   另外核对 index.html 里确实是这份 src/data.js（冒烟，完整的产物一致性由 node build.mjs --check 保证）。
 
    运行：  node test/data.test.mjs
    除 Node 本身外没有任何依赖。全部通过时退出码为 0。
@@ -15,17 +15,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const HTML = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'index.html'), 'utf8');
-function block(marker) {
-  const at = HTML.indexOf(marker);
-  if (at < 0) throw new Error('index.html 里找不到标记：' + marker);
-  const open = HTML.indexOf('<script>\n', at);
-  const close = HTML.indexOf('\n</script>', open);
-  return HTML.slice(open + '<script>\n'.length, close);
-}
-const XLSX = new Function(block('<!-- ===== 内联依赖 1/2') + '\nreturn XLSX;')();
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const src = (p) => readFileSync(join(ROOT, p), 'utf8');
+const DATA_SRC = src('src/data.js');
+const XLSX = new Function(src('vendor/xlsx.full.min.js') + '\nreturn XLSX;')();
 // 数据模块不许碰 DOM：这里求值时根本没有 document / window
-const D = new Function(block('<!-- ===== 数据解析模块') + '\nreturn QRPData;')();
+const D = new Function(DATA_SRC + '\nreturn QRPData;')();
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra) => {
@@ -38,6 +33,9 @@ const throws = (name, fn, re) => {
   catch (e) { ok(name, re.test(e.message), e.message); }
 };
 const section = (s) => console.log('\n=== ' + s + ' ===');
+
+section('index.html 冒烟');
+ok('index.html 里的数据解析模块就是 src/data.js', src('index.html').includes('<script>\n' + DATA_SRC + '</script>'));
 
 const enc = (s) => new TextEncoder().encode(s);
 const csvTable = (s, lang) => D.buildTable(D.readFile(enc(s), XLSX, lang).grids);

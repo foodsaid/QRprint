@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="免安装的 Excel 批量二维码标签打印工具。纯前端运行，数据不出本机浏览器。">
+<meta name="theme-color" content="#2f5fe0">
+<!-- 站点图标：内联 SVG，不产生任何网络请求（CSP 的 img-src data: 已放行） -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5fe0'/%3E%3Cg fill='%23fff'%3E%3Crect x='6' y='6' width='9' height='9' rx='1.5'/%3E%3Crect x='17' y='6' width='9' height='9' rx='1.5'/%3E%3Crect x='6' y='17' width='9' height='9' rx='1.5'/%3E%3Crect x='17' y='17' width='4' height='4' rx='1'/%3E%3Crect x='22' y='22' width='4' height='4' rx='1'/%3E%3C/g%3E%3Cg fill='%232f5fe0'%3E%3Crect x='9' y='9' width='3' height='3'/%3E%3Crect x='20' y='9' width='3' height='3'/%3E%3Crect x='9' y='20' width='3' height='3'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f5fe0'/%3E%3Cg fill='%23fff'%3E%3Crect x='6' y='6' width='9' height='9' rx='1.5'/%3E%3Crect x='17' y='6' width='9' height='9' rx='1.5'/%3E%3Crect x='6' y='17' width='9' height='9' rx='1.5'/%3E%3Crect x='17' y='17' width='4' height='4' rx='1'/%3E%3Crect x='22' y='22' width='4' height='4' rx='1'/%3E%3C/g%3E%3Cg fill='%232f5fe0'%3E%3Crect x='9' y='9' width='3' height='3'/%3E%3Crect x='20' y='9' width='3' height='3'/%3E%3Crect x='9' y='20' width='3' height='3'/%3E%3C/g%3E%3C/svg%3E">
+<!-- 安全策略：禁止一切外部/网络访问；脚本样式全部内联，图片仅允许本地生成的 data: 码图。
+     表格数据全程留在本机浏览器内存中，既不上传也不落盘。
+     require-trusted-types-for：本页不存在任何 innerHTML/outerHTML 写入，开启后
+     即使将来误加一处把单元格内容当 HTML 写入的代码，也会被浏览器直接拦下。 -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src {{script-hashes}}; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; worker-src 'none'; require-trusted-types-for 'script'">
+<meta name="referrer" content="no-referrer">
+<title>QRprint · Excel 批量二维码标签打印</title>
+<!-- 防点击劫持：frame-ancestors 写在 <meta> 里不生效、GitHub Pages 又不能设响应头，
+     所以只在顶层窗口里才显示界面；被嵌进 iframe（含禁用脚本的沙箱 iframe）时只露出提示。 -->
+<script><!-- @include src/guard.js --></script>
+<style>
+/* =====================================================================
+   QRprint — 界面样式（单文件内联）
+   本文件分两部分：
+     1) 屏幕界面（可自由修改外观）
+     2) 标签排版引擎（.a4page / .grid / .cell / @media print）
+        —— 第 2 部分的尺寸单位与 CSS 变量由下方「应用逻辑」直接控制，
+           修改会影响实际出纸效果，请谨慎调整。
+
+   布局约定：侧栏用 block 流 + <details> 折叠，不用 flex 列。
+   flex 列会让子项默认 flex-shrink:1 被压扁，配合 overflow 就会裁掉控件。
+   ===================================================================== */
+
+/* ---------------------------------------------------------------- 设计变量 */
+:root{
+  /* 必须显式声明，且要跟当前主题一致：否则原生 <select> 弹出层的底色交给系统决定，
+     系统深色时会出现「深底 + 深字」，下拉整片看起来是空白的。 */
+  color-scheme: light;
+
+  --bg:            #eceff4;
+  --surface:       #ffffff;
+  --surface-2:     #f6f8fb;
+  --surface-3:     #eef1f6;
+  --border:        #e3e7ee;
+  --border-strong: #ccd3dd;
+  --text:          #10151c;
+  --text-2:        #4d5764;
+  --text-3:        #8b95a3;
+  --accent:        #2f5fe0;
+  --accent-hover:  #2450c8;
+  --accent-ink:    #ffffff;
+  --accent-soft:   #e9effd;
+  --accent-border: #bacdf7;
+  --ok:            #0d7a3d;
+  --warn:          #a45408;
+  --err:           #c33a22;
+  --shadow-1: 0 1px 2px rgba(16,24,40,.06);
+  --shadow-2: 0 6px 20px rgba(16,24,40,.09);
+  --shadow-3: 0 12px 40px rgba(16,24,40,.18);
+  --topbar-sh: 0 1px 0 var(--border), 0 4px 14px rgba(16,24,40,.06);
+  --r-s: 8px;
+  --r-m: 11px;
+  --topbar-h: 62px;
+  --sidebar-w: 344px;
+
+  /* ↓↓↓ 排版引擎变量，由应用逻辑写入，请勿改名 ↓↓↓ */
+  --symw: 30mm;     /* 码图宽（二维码/DataMatrix 为正方，Code128 为长条） */
+  --symh: 30mm;     /* 码图高 */
+  --fs: 3mm;
+  --fs2: 2.4mm;
+  --gap: 1.5mm;
+  --dclamp: 3;
+  --zoom: 1;
+}
+
+@media (prefers-color-scheme: dark){
+  :root{
+    color-scheme: dark;
+    --bg:#0e1319; --surface:#161c24; --surface-2:#1b222b; --surface-3:#212a34;
+    --border:#28313c; --border-strong:#3a4553;
+    --text:#eef2f7; --text-2:#a9b4c2; --text-3:#76828f;
+    --accent:#5b8cff; --accent-hover:#6f9bff; --accent-ink:#0b1017;
+    --accent-soft:#1b2740; --accent-border:#31456e;
+    --ok:#4ade80; --warn:#fbbf24; --err:#fb7185;
+    --shadow-1:0 1px 2px rgba(0,0,0,.4); --shadow-2:0 6px 22px rgba(0,0,0,.45);
+    --shadow-3:0 12px 44px rgba(0,0,0,.6);
+    --topbar-sh: 0 1px 0 var(--border), 0 6px 18px rgba(0,0,0,.5);
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme: dark;
+  --bg:#0e1319; --surface:#161c24; --surface-2:#1b222b; --surface-3:#212a34;
+  --border:#28313c; --border-strong:#3a4553;
+  --text:#eef2f7; --text-2:#a9b4c2; --text-3:#76828f;
+  --accent:#5b8cff; --accent-hover:#6f9bff; --accent-ink:#0b1017;
+  --accent-soft:#1b2740; --accent-border:#31456e;
+  --ok:#4ade80; --warn:#fbbf24; --err:#fb7185;
+  --shadow-1:0 1px 2px rgba(0,0,0,.4); --shadow-2:0 6px 22px rgba(0,0,0,.45);
+  --shadow-3:0 12px 44px rgba(0,0,0,.6);
+  --topbar-sh: 0 1px 0 var(--border), 0 6px 18px rgba(0,0,0,.5);
+}
+:root[data-theme="light"]{
+  color-scheme: light;
+  --bg:#eceff4; --surface:#ffffff; --surface-2:#f6f8fb; --surface-3:#eef1f6;
+  --border:#e3e7ee; --border-strong:#ccd3dd;
+  --text:#10151c; --text-2:#4d5764; --text-3:#8b95a3;
+  --accent:#2f5fe0; --accent-hover:#2450c8; --accent-ink:#ffffff;
+  --accent-soft:#e9effd; --accent-border:#bacdf7;
+  --ok:#0d7a3d; --warn:#a45408; --err:#c33a22;
+  --shadow-1:0 1px 2px rgba(16,24,40,.06); --shadow-2:0 6px 20px rgba(16,24,40,.09);
+  --shadow-3:0 12px 40px rgba(16,24,40,.18);
+  --topbar-sh: 0 1px 0 var(--border), 0 4px 14px rgba(16,24,40,.06);
+}
+
+/* ------------------------------------------------------------------ 基础 */
+*{ box-sizing:border-box; }
+html,body{ height:100%; }
+body{
+  margin:0;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","微软雅黑",
+              "PingFang SC","Hiragino Sans GB",Roboto,Arial,sans-serif;
+  font-size:13px; line-height:1.5;
+  color:var(--text); background:var(--bg);
+  -webkit-font-smoothing:antialiased;
+  -webkit-text-size-adjust:100%;
+}
+.app{ display:flex; flex-direction:column; height:100dvh; }
+.hide{ display:none !important; }
+.only-mobile{ display:none !important; }
+.only-desktop{ display:inline-flex; }
+button{ font:inherit; }
+code{
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:.92em;
+  background:var(--surface-3); padding:1px 4px; border-radius:4px;
+}
+
+/* ---------------------------------------------------------------- 顶栏 */
+.topbar{
+  flex:0 0 auto; display:flex; align-items:center; gap:10px;
+  height:var(--topbar-h); padding:0 16px; z-index:40;
+  background:
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--accent) 5%, var(--surface)) 0%,
+      var(--surface) 62%);
+  box-shadow:var(--topbar-sh);
+}
+.brand{ display:flex; align-items:center; gap:12px; min-width:0; }
+.brand .mark{
+  width:40px; height:40px; flex:0 0 auto; border-radius:12px;
+  background:linear-gradient(145deg, var(--accent) 0%, color-mix(in srgb, var(--accent) 72%, #7c3aed) 100%);
+  color:var(--accent-ink); display:grid; place-items:center;
+  box-shadow:0 3px 10px color-mix(in srgb, var(--accent) 38%, transparent),
+             inset 0 1px 0 rgba(255,255,255,.28);
+}
+.brand .mark svg{ width:23px; height:23px; display:block; }
+.brand h1{
+  margin:0; font-size:17.5px; font-weight:700; letter-spacing:-.2px;
+  white-space:nowrap; line-height:1.15;
+}
+.brand p{ margin:2px 0 0; font-size:11.5px; color:var(--text-3); white-space:nowrap; }
+.brand .names{ min-width:0; overflow:hidden; }
+.topbar .spacer{ flex:1 1 auto; }
+
+.pill{
+  display:inline-flex; align-items:center; gap:6px; max-width:32vw;
+  padding:6px 12px; border-radius:999px; font-size:12px; font-weight:550;
+  background:var(--surface-3); color:var(--text-2); border:1px solid var(--border);
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+}
+.pill .dot{ width:7px; height:7px; border-radius:50%; background:var(--text-3); flex:0 0 auto; }
+.pill.is-ok{ background:color-mix(in srgb, var(--ok) 12%, transparent); border-color:color-mix(in srgb, var(--ok) 32%, transparent); color:var(--ok); }
+.pill.is-ok .dot{ background:var(--ok); }
+.pill.is-warn{ background:color-mix(in srgb, var(--warn) 14%, transparent); border-color:color-mix(in srgb, var(--warn) 34%, transparent); color:var(--warn); }
+.pill.is-warn .dot{ background:var(--warn); }
+.pill.is-err{ background:color-mix(in srgb, var(--err) 12%, transparent); border-color:color-mix(in srgb, var(--err) 32%, transparent); color:var(--err); }
+.pill.is-err .dot{ background:var(--err); }
+
+/* ---------------------------------------------------------------- 按钮 */
+.btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  padding:8px 15px; border-radius:var(--r-s); border:1px solid transparent;
+  background:var(--accent); color:var(--accent-ink);
+  font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap;
+  transition:background .14s ease, opacity .14s ease;
+}
+.btn:hover{ background:var(--accent-hover); }
+.btn:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+.btn svg{ width:15px; height:15px; flex:0 0 auto; }
+.btn.lg{ padding:10px 20px; font-size:13.5px; box-shadow:0 2px 8px color-mix(in srgb, var(--accent) 34%, transparent); }
+.btn.lg svg{ width:16px; height:16px; }
+.btn.sm{ padding:6px 12px; font-size:12px; }
+.btn.ghost{ background:transparent; color:var(--text-2); border-color:var(--border-strong); }
+.btn.ghost:hover{ background:var(--surface-3); color:var(--text); }
+.btn.icon{ padding:0; width:34px; height:34px; flex:0 0 auto; }
+.btn.icon svg{ width:17px; height:17px; }
+.btn.block{ width:100%; }
+.btn[disabled]{ opacity:.4; cursor:not-allowed; }
+.btn[disabled]:hover{ background:var(--accent); }
+.btn.ghost[disabled]:hover{ background:transparent; }
+
+.linkbtn{
+  background:none; border:none; padding:2px 4px; cursor:pointer; border-radius:5px;
+  font-size:11.5px; font-weight:600; color:var(--accent);
+}
+.linkbtn:hover{ background:var(--accent-soft); }
+
+/* ---------------------------------------------------------------- 主体 */
+.shell{
+  flex:1 1 auto; min-height:0;
+  display:grid; grid-template-columns:var(--sidebar-w) minmax(0,1fr);
+}
+.scrim{ display:none; }
+
+/* 左右折叠：侧栏收起，预览占满整宽。开关是顶栏最左那一个，收/放都点它 */
+.app.is-rail .shell{ grid-template-columns:minmax(0,1fr); }
+.app.is-rail .sidebar{ display:none; }
+#railBtn svg{ transition:transform .18s ease; }
+.app.is-rail #railBtn{ color:var(--accent); border-color:var(--accent-border); background:var(--accent-soft); }
+
+/* ---------------------------------------------------------------- 侧栏 */
+.sidebar{
+  min-height:0; overflow-y:auto; overscroll-behavior:contain;
+  background:var(--surface); border-right:1px solid var(--border);
+  padding:10px 14px 28px;
+  display:block;
+}
+.side-top{
+  display:flex; align-items:center; justify-content:space-between;
+  padding:2px 2px 8px;
+}
+.side-title{ font-size:11px; font-weight:700; letter-spacing:.8px; color:var(--text-3); text-transform:uppercase; }
+
+/* 上下折叠：每个分节都是 <details>，不设 overflow，内容永远不会被裁 */
+.sect{ margin:0; border-top:1px solid var(--border); }
+.sect:first-of-type{ border-top:none; }
+.sect-hd{
+  display:flex; align-items:center; gap:8px; padding:11px 2px;
+  font-size:12.5px; font-weight:650; color:var(--text); letter-spacing:.2px;
+  cursor:pointer; user-select:none; list-style:none;
+}
+.sect-hd::-webkit-details-marker{ display:none; }
+.sect-hd::after{
+  content:""; margin-left:auto; width:7px; height:7px; flex:0 0 auto;
+  border-right:1.7px solid var(--text-3); border-bottom:1.7px solid var(--text-3);
+  transform:rotate(45deg) translate(-2px,-2px); transition:transform .18s ease;
+}
+.sect[open] > .sect-hd::after{ transform:rotate(-135deg) translate(-2px,-2px); }
+.badge{
+  padding:1px 7px; border-radius:999px; font-size:10.5px; font-weight:700;
+  background:var(--accent); color:var(--accent-ink);
+}
+.sect-hd:hover{ color:var(--accent); }
+.sect-hd:hover::after{ border-color:var(--accent); }
+.step{
+  width:19px; height:19px; flex:0 0 auto; border-radius:6px;
+  background:var(--accent-soft); color:var(--accent);
+  font-size:11px; font-weight:700; display:grid; place-items:center;
+}
+.sect-bd{ display:flex; flex-direction:column; gap:11px; padding:0 2px 14px; }
+.sect-bd > *{ flex:0 0 auto; }
+
+.field{ display:flex; flex-direction:column; gap:5px; min-width:0; }
+.field > label,
+.field-label{ font-size:11.5px; font-weight:600; color:var(--text-2); }
+.field-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.field-row{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.grow{ flex:1 1 116px; min-width:0; }
+.hint{ font-size:11px; color:var(--text-3); line-height:1.6; margin:0; }
+.hint.err{ color:var(--err); }
+.gs1map{ display:grid; grid-template-columns:auto 1fr; gap:6px 8px; align-items:center; }
+.gs1map label{ font-size:12px; color:var(--text-2); }
+.hint.warn{ color:var(--warn); }
+.hint:empty{ display:none; }
+.sep{ color:var(--text-3); flex:0 0 auto; }
+.unit{ font-size:11.5px; color:var(--text-3); flex:0 0 auto; }
+
+/* 筛选条件块 */
+.cond{
+  display:flex; flex-direction:column; gap:7px;
+  border:1px solid var(--border); border-radius:var(--r-m);
+  background:var(--surface-2); padding:9px 10px 10px;
+}
+.cond.is-off{ opacity:.72; }
+.cond-hd{
+  display:flex; align-items:center; gap:7px;
+  font-size:11.5px; font-weight:650; color:var(--text-2);
+}
+.cond-tag{
+  font-size:10px; font-weight:700; letter-spacing:.4px;
+  padding:2px 6px; border-radius:5px;
+  background:var(--accent-soft); color:var(--accent);
+}
+.op{ flex:0 0 62px; text-align:center; }
+.numin{ flex:1 1 78px; min-width:0; }
+
+select,
+input[type=number],
+input[type=text],
+textarea{
+  width:100%; padding:7px 9px; font:inherit; font-size:13px;
+  color:var(--text); background:var(--surface);
+  border:1px solid var(--border-strong); border-radius:var(--r-s);
+  transition:border-color .14s ease, box-shadow .14s ease;
+}
+select{
+  appearance:none; padding-right:26px; cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,var(--text-3) 50%),
+                   linear-gradient(135deg,var(--text-3) 50%,transparent 50%);
+  background-position:calc(100% - 14px) 53%, calc(100% - 9px) 53%;
+  background-size:5px 5px, 5px 5px; background-repeat:no-repeat;
+}
+select.op{ padding-right:9px; background-image:none; }
+/* 明确给选项上色，别让原生弹出层去继承透明背景（会变成看不见的白字/黑字） */
+option{ background:var(--surface); color:var(--text); }
+textarea{ resize:vertical; min-height:44px; line-height:1.45; }
+select:focus, input:focus, textarea:focus{
+  outline:none; border-color:var(--accent);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+select:disabled, input:disabled, textarea:disabled{
+  background:var(--surface-3); color:var(--text-3); cursor:not-allowed;
+}
+
+/* --------------------------------------------------------- 分段选择器 */
+.seg{
+  display:flex; padding:2px; gap:2px;
+  background:var(--surface-3); border:1px solid var(--border);
+  border-radius:var(--r-s);
+}
+.seg label{
+  flex:1 1 0; min-width:0; position:relative; text-align:center; cursor:pointer;
+  padding:6px 4px; border-radius:6px; font-size:12px; font-weight:550;
+  color:var(--text-2);
+  transition:background .14s ease, color .14s ease;
+}
+.seg label > span{ display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.seg input{ position:absolute; opacity:0; pointer-events:none; }
+.seg label:hover{ color:var(--text); }
+.seg label:has(input:checked){
+  background:var(--surface); color:var(--accent); font-weight:650;
+  box-shadow:var(--shadow-1);
+}
+.seg label:has(input:focus-visible){ outline:2px solid var(--accent); outline-offset:1px; }
+
+/* --------------------------------------------------------- 复选胶囊 */
+.chips{ display:flex; flex-wrap:wrap; gap:6px; }
+.chips-in{ display:contents; }
+/* 字段很多时默认只露前几个，其余折叠（勾选中的永远显示） */
+.chips.is-clipped .chip.extra{ display:none; }
+.chip{
+  display:inline-flex; align-items:center; gap:5px;
+  padding:5px 10px 5px 8px; border-radius:999px;
+  background:var(--surface); border:1px solid var(--border-strong);
+  font-size:12px; color:var(--text-2); cursor:pointer;
+  max-width:100%; overflow-wrap:anywhere;
+  transition:background .14s, border-color .14s, color .14s;
+}
+.chip:hover{ border-color:var(--accent-border); }
+.chip input{ accent-color:var(--accent); margin:0; width:14px; height:14px; flex:0 0 auto; cursor:pointer; }
+.chip:has(input:checked){
+  background:var(--accent-soft); border-color:var(--accent-border);
+  color:var(--accent); font-weight:600;
+}
+.chip:has(input:disabled){ opacity:.45; cursor:not-allowed; }
+.chip.locked{
+  background:var(--accent-soft); border-color:var(--accent-border);
+  color:var(--accent); font-weight:650; cursor:default; opacity:1;
+}
+.chip.locked .tick{ width:13px; height:13px; flex:0 0 auto; }
+.chip .sub{ font-size:10.5px; font-weight:500; opacity:.72; }
+
+/* --------------------------------------------------------- 文件拖放区 */
+.drop{
+  position:relative; display:block; cursor:pointer; text-align:center;
+  padding:16px 12px; border-radius:var(--r-m);
+  border:1.5px dashed var(--border-strong); background:var(--surface-2);
+  transition:border-color .16s ease, background .16s ease;
+}
+.drop:hover, .drop.is-over{ border-color:var(--accent); background:var(--accent-soft); }
+.drop input[type=file]{
+  position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer;
+}
+.drop .ico{ display:block; color:var(--accent); }
+.drop .ico svg{ width:26px; height:26px; display:block; margin:0 auto 7px; }
+.drop .t{ display:block; font-size:13px; font-weight:600; color:var(--text); }
+.drop .s{ display:block; font-size:11px; color:var(--text-3); margin-top:3px; }
+.drop .fname{
+  display:block; margin-top:8px; font-size:11.5px; font-weight:600;
+  color:var(--accent); overflow-wrap:anywhere;
+}
+
+/* --------------------------------------------------------- 统计 */
+.stats{ display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:14px 0 12px; }
+.stat{
+  background:var(--surface-2); border:1px solid var(--border);
+  border-radius:var(--r-s); padding:9px 6px; text-align:center; min-width:0;
+}
+.stat .v{
+  font-size:16px; font-weight:700; font-variant-numeric:tabular-nums;
+  letter-spacing:-.3px; overflow:hidden; text-overflow:ellipsis;
+}
+.stat .k{ font-size:10.5px; color:var(--text-3); margin-top:1px; }
+.stat.hi .v{ color:var(--accent); }
+
+.note{
+  border:1px solid var(--border); border-radius:var(--r-s);
+  background:var(--surface-2); padding:9px 11px; margin:12px 0 0;
+  font-size:11px; color:var(--text-3); line-height:1.7;
+}
+.note b{ color:var(--text-2); font-weight:600; }
+
+/* --------------------------------------------------------- 预览区 */
+.canvas{ min-height:0; display:flex; flex-direction:column; background:var(--bg); }
+.canvas-bar{
+  flex:0 0 auto; display:flex; align-items:center; gap:10px;
+  padding:7px 12px; border-bottom:1px solid var(--border);
+  background:var(--surface); font-size:12px; color:var(--text-2);
+}
+.canvas-bar .spacer{ flex:1 1 auto; }
+.count{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.zoom{ display:flex; align-items:center; gap:3px; flex:0 0 auto; }
+.zoom .val{
+  min-width:52px; padding:4px 2px; text-align:center; cursor:pointer;
+  font-variant-numeric:tabular-nums; font-size:11.5px; color:var(--text-3);
+  background:none; border:none; border-radius:6px;
+}
+.zoom .val:hover{ background:var(--surface-3); color:var(--text); }
+.viewport{ flex:1 1 auto; min-height:0; overflow:auto; -webkit-overflow-scrolling:touch; }
+#stage{ padding:16px 10px 40px; }
+@media screen{ #stage{ zoom:var(--zoom); } }
+
+.empty{
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:12px; padding:8vh 20px; text-align:center; color:var(--text-3);
+}
+.empty svg{ width:80px; height:80px; opacity:.5; }
+.empty .t{ font-size:14px; font-weight:600; color:var(--text-2); }
+.empty .s{ font-size:12px; max-width:32em; line-height:1.75; }
+
+/* =====================================================================
+   移动端：侧栏改为抽屉，顶栏精简，预览默认适应宽度
+   ===================================================================== */
+@media screen and (max-width:900px){
+  :root{ --topbar-h:56px; }
+  .only-mobile{ display:inline-flex !important; }
+  .only-desktop{ display:none !important; }
+  .brand p{ display:none; }
+  .brand .mark{ width:34px; height:34px; border-radius:10px; }
+  .brand .mark svg{ width:20px; height:20px; }
+  .brand h1{ font-size:16px; }
+  .pill{ max-width:30vw; font-size:11px; padding:5px 10px; }
+
+  .shell{ grid-template-columns:minmax(0,1fr); position:relative; }
+  .app.is-rail .shell{ grid-template-columns:minmax(0,1fr); }
+  .app.is-rail .sidebar{ display:block; }
+  .sidebar{
+    position:fixed; z-index:30;
+    top:var(--topbar-h); left:0; bottom:0; width:min(344px, 90vw);
+    border-right:1px solid var(--border); box-shadow:var(--shadow-3);
+    transform:translateX(-101%); transition:transform .22s ease;
+    padding-bottom:calc(28px + env(safe-area-inset-bottom));
+  }
+  .sidebar.is-open{ transform:none; }
+  .canvas{ grid-column:1; }
+  .scrim:not([hidden]){
+    display:block; position:fixed; inset:var(--topbar-h) 0 0 0; z-index:29;
+    background:rgba(8,12,18,.42);
+  }
+}
+
+@media screen and (max-width:520px){
+  .btn{ padding:9px 13px; }
+  .btn.lg{ padding:9px 13px; }
+  .btn .btn-tx{ display:none; }
+  .btn.icon{ width:36px; height:36px; }
+  .topbar{ gap:8px; padding:0 10px; }
+  .pill{ max-width:32vw; }
+  .canvas-bar{ padding:6px 8px; font-size:11px; }
+  #stage{ padding:10px 6px 32px; }
+  /* 触控目标放大；16px 可避免 iOS 聚焦时自动放大页面 */
+  select, input[type=number], input[type=text], textarea{ font-size:16px; padding:9px 10px; }
+  select{ padding-right:28px; }
+  select.op{ padding-right:10px; }
+  .seg label{ padding:8px 4px; font-size:12.5px; }
+  .chip{ padding:7px 12px 7px 9px; font-size:12.5px; }
+  .drop{ padding:20px 12px; }
+}
+
+/* 防点击劫持（见 <head> 里的说明）：不是顶层窗口就不显示界面 */
+html:not(.top) .app{ display:none !important; }
+.framed{ display:none; max-width:32em; margin:15vh auto; padding:0 20px; line-height:1.7; }
+html:not(.top) .framed{ display:block; }
+
+/* =====================================================================
+   ↓↓↓ 标签排版引擎 —— 尺寸与「应用逻辑」中的计算一一对应 ↓↓↓
+   ===================================================================== */
+.a4page{
+  width:210mm; padding:8mm; background:#fff; color:#1a1a1a;
+  margin:0 auto 14px; box-shadow:var(--shadow-2); border-radius:2px;
+}
+.grid{ display:grid; gap:0; }
+.cell{
+  break-inside:avoid; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; overflow:hidden; padding:1mm;
+}
+/* 裁切线：格线只画右/下，外框补左/上，整页无重线、刀路唯一 */
+.grid.cut{ border-left:.2mm dashed #8a929b; border-top:.2mm dashed #8a929b; }
+.grid.cut .cell{ border-right:.2mm dashed #8a929b; border-bottom:.2mm dashed #8a929b; }
+/* 位图码（qrcode.js 输出 GIF）用 pixelated 保持模块边界锐利；
+   SVG 矢量码（DataMatrix / Code128）必须用 auto，否则会被当成位图重采样 */
+.cell img{ width:var(--symw); height:var(--symh); image-rendering:pixelated; }
+.cell img.vec{ image-rendering:auto; }
+.cell .txt{
+  margin-top:var(--gap); text-align:center; line-height:1.15;
+  width:100%; word-break:break-all;
+}
+.cell .t1{ font-size:var(--fs); font-weight:700; }
+.cell .t2{
+  font-size:var(--fs2); font-weight:500; margin-top:.4mm;
+  display:-webkit-box; -webkit-box-orient:vertical;
+  -webkit-line-clamp:var(--dclamp,3); overflow:hidden;
+}
+.cell .t3{ font-size:var(--fs2); font-weight:600; margin-top:.4mm; color:#111; }
+.cell .bad{ color:#c0341d; font-size:var(--fs2); }
+
+@media screen{
+  .labels{ text-align:center; }
+  .labels .lbl{
+    display:inline-flex; flex-direction:column; align-items:center; justify-content:center;
+    border:1px dashed #b8c0c8; margin:4px; background:#fff; color:#1a1a1a;
+    vertical-align:top; border-radius:2px; box-shadow:var(--shadow-1);
+  }
+}
+
+@media print{
+  :root{ --zoom:1; }
+  html,body{ height:auto; background:#fff; color:#1a1a1a; }
+  .app{ display:block; height:auto; }
+  .topbar, .sidebar, .canvas-bar, .scrim, .no-print{ display:none !important; }
+  .shell, .app.is-rail .shell{ display:block; }
+  .canvas{ display:block; background:#fff; min-height:0; }
+  .viewport{ overflow:visible; }
+  #stage{ padding:0; zoom:1; }
+  /* 裁切线必须打印出来 */
+  .grid.cut, .grid.cut .cell{ -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  .a4page{
+    width:auto; padding:0; box-shadow:none; margin:0; border-radius:0;
+    break-after:page; page-break-after:always;
+  }
+  .a4page:last-child{ break-after:auto; page-break-after:auto; }
+  .labels .lbl{
+    border:none !important; margin:0 !important; padding:1mm !important;
+    box-shadow:none !important; border-radius:0 !important; overflow:hidden;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    break-before:page; page-break-before:always; break-inside:avoid;
+  }
+  .labels .lbl:first-child{ break-before:auto; page-break-before:auto; }
+}
+</style>
+<style id="pageStyle">@page{ size:A4; margin:8mm; }</style>
+</head>
+<body>
+
+<div class="framed no-print" role="alert">
+  QRprint 不能嵌在其他网页里使用（防止点击劫持）。请<a id="framedLink" href="#" target="_blank" rel="noopener noreferrer">在新标签页中直接打开</a>。
+</div>
+
+<div class="app" id="app">
+
+  <!-- ============================================================ 顶栏 -->
+  <header class="topbar no-print">
+    <!-- 唯一的左右折叠开关，固定在最左边；收起/展开都点这一个 -->
+    <button class="btn ghost icon only-desktop" id="railBtn" type="button"
+            title="折叠 / 展开设置面板" aria-label="折叠设置面板" aria-expanded="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+        <path d="M9 4v16"></path>
+      </svg>
+    </button>
+
+    <button class="btn ghost icon only-mobile" id="menuBtn" type="button" aria-label="打开设置面板" aria-expanded="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"></path></svg>
+    </button>
+
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1"></rect>
+          <rect x="14" y="3" width="7" height="7" rx="1"></rect>
+          <rect x="3" y="14" width="7" height="7" rx="1"></rect>
+          <path d="M14 14h3v3h-3zM20 14v.01M20 20v.01M17 20v.01"></path>
+        </svg>
+      </span>
+      <div class="names">
+        <h1>QRprint</h1>
+        <p>Excel 批量二维码标签打印 · 纯前端 · 数据不出本机</p>
+      </div>
+    </div>
+
+    <span class="spacer"></span>
+
+    <span id="status" class="pill"><span class="dot"></span><span id="statusText">尚未载入文件</span></span>
+
+    <button class="btn ghost icon" id="themeBtn" type="button" title="切换深浅主题" aria-label="切换深浅主题">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="4.2"></circle>
+        <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"></path>
+      </svg>
+    </button>
+
+    <button class="btn lg" id="printBtn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 9V3h12v6M6 18H4v-7h16v7h-2"></path>
+        <rect x="7" y="14" width="10" height="7" rx="1"></rect>
+      </svg>
+      <span class="btn-tx">打印</span>
+    </button>
+  </header>
+
+  <div class="shell">
+
+    <div class="scrim no-print" id="scrim" hidden></div>
+
+    <!-- ======================================================== 控制侧栏 -->
+    <aside class="sidebar no-print" id="sidebar">
+
+      <div class="side-top">
+        <span class="side-title">设置</span>
+        <button class="linkbtn" id="foldBtn" type="button">全部收起</button>
+      </div>
+
+      <!-- ① 载入文件 -->
+      <details class="sect" id="sect1" open>
+        <summary class="sect-hd"><span class="step">1</span>载入表格</summary>
+        <div class="sect-bd">
+          <label class="drop" id="drop">
+            <input type="file" id="file" accept=".xlsx,.xls,.csv">
+            <span class="ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                   stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V4m0 0L8 8m4-4 4 4"></path>
+                <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path>
+              </svg>
+            </span>
+            <span class="t">点击选择文件</span>
+            <span class="s">支持 .xlsx / .xls / .csv，最大 60 MB</span>
+            <span class="fname hide" id="fileName"></span>
+          </label>
+          <p class="hint">
+            表头需要有一列作为 <b>Key</b>（<code>Key</code> / <code>Item No.</code> / <code>物料号</code> /
+            <code>编号</code> / <code>Code</code> 等写法都能自动识别；实在认不出会退回用第 1 列）。
+            二维码内容 = Key。
+          </p>
+        </div>
+      </details>
+
+      <!-- ② 标签内容 -->
+      <details class="sect" id="sect2" open>
+        <summary class="sect-hd"><span class="step">2</span>标签内容</summary>
+        <div class="sect-bd">
+          <div class="field">
+            <div class="field-head">
+              <span class="field-label">显示字段</span>
+              <button class="linkbtn hide" id="chipsToggle" type="button"></button>
+            </div>
+            <div class="chips is-clipped" id="chips">
+              <span class="chip locked" title="Key 为必选字段，同时也是二维码内容">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="tick">
+                  <path d="M4 12.5 9 17.5 20 6.5"></path>
+                </svg>Key
+              </span>
+              <span id="fieldBox" class="chips-in"></span>
+            </div>
+            <p class="hint" id="fieldHint">载入文件后，其余列会全部列在这里。勾选的字段同时参与去重。</p>
+          </div>
+
+          <div class="field">
+            <label for="sumField">合计字段（去重时把该列相加，不选则该列参与去重）</label>
+            <select id="sumField">
+              <option value="">不启用</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <div class="field grow">
+              <label for="dlines">备注行数</label>
+              <select id="dlines">
+                <option value="1">1 行</option>
+                <option value="2" selected>2 行</option>
+                <option value="3">3 行</option>
+                <option value="99">不限</option>
+              </select>
+            </div>
+            <div class="field grow">
+              <label for="dchars">截断字数</label>
+              <input type="number" id="dchars" min="1" step="1" placeholder="全部">
+            </div>
+          </div>
+          <p class="hint" id="dcharsTip"></p>
+        </div>
+      </details>
+
+      <!-- ③ 纸张与版式 -->
+      <details class="sect" id="sect3" open>
+        <summary class="sect-hd"><span class="step">3</span>纸张与版式</summary>
+        <div class="sect-bd">
+          <div class="field">
+            <span class="field-label">码制</span>
+            <div class="seg" role="radiogroup" aria-label="码制">
+              <label><input type="radio" name="sym" value="qr" checked><span>二维码</span></label>
+              <label><input type="radio" name="sym" value="dm"><span>DataMatrix</span></label>
+              <label><input type="radio" name="sym" value="c128"><span>条形码</span></label>
+              <label><input type="radio" name="sym" value="gs1"><span>GS1</span></label>
+            </div>
+            <p class="hint" id="symTip"></p>
+          </div>
+
+          <!-- GS1 选项：用哪几列拼成 GS1 数据 -->
+          <div id="gs1opts" class="field hide">
+            <span class="field-label">GS1 码</span>
+            <div class="seg" role="radiogroup" aria-label="GS1 码">
+              <label><input type="radio" name="gs1sym" value="qr" checked><span>Digital Link 二维码</span></label>
+              <label><input type="radio" name="gs1sym" value="dm"><span>GS1 DataMatrix</span></label>
+            </div>
+            <div class="gs1map">
+              <label for="gs1_gtin">GTIN</label><select id="gs1_gtin" data-gs1="gtin"></select>
+              <label for="gs1_batch">批号</label><select id="gs1_batch" data-gs1="batch"></select>
+              <label for="gs1_expiry">有效期</label><select id="gs1_expiry" data-gs1="expiry"></select>
+              <label for="gs1_best">最佳食用</label><select id="gs1_best" data-gs1="best_before"></select>
+              <label for="gs1_prod">生产日期</label><select id="gs1_prod" data-gs1="prod_date"></select>
+              <label for="gs1_serial">序列号</label><select id="gs1_serial" data-gs1="serial"></select>
+            </div>
+            <label for="gs1dom">解析域名（Digital Link 二维码用）</label>
+            <input type="text" id="gs1dom" placeholder="https://id.gs1.org" spellcheck="false" autocomplete="off">
+            <p class="hint" id="gs1Tip"></p>
+          </div>
+
+          <div class="field">
+            <span class="field-label">打印模式</span>
+            <div class="seg" role="radiogroup" aria-label="打印模式">
+              <label><input type="radio" name="mode" value="a4" checked><span>A4 多枚一页</span></label>
+              <label><input type="radio" name="mode" value="label"><span>标签纸一枚一页</span></label>
+            </div>
+          </div>
+
+          <!-- A4 选项 -->
+          <div id="a4opts" class="field">
+            <label for="cols">每行个数</label>
+            <div class="field-row">
+              <select id="cols" class="grow">
+                <option value="auto" selected>自动（按内容排）</option>
+                <option value="1">1 个 / 行</option>
+                <option value="2">2 个 / 行</option>
+                <option value="4">4 个 / 行</option>
+                <option value="6">6 个 / 行</option>
+                <option value="8">8 个 / 行</option>
+              </select>
+              <label class="chip"><input type="checkbox" id="cutline" checked>裁切线</label>
+            </div>
+            <p class="hint" id="gridTip"></p>
+          </div>
+
+          <!-- 标签纸选项 -->
+          <div id="lblopts" class="field hide">
+            <label for="lblsize">标签尺寸（宽 × 高 mm）</label>
+            <select id="lblsize">
+              <option value="30x20">30 × 20</option>
+              <option value="40x30" selected>40 × 30</option>
+              <option value="50x30">50 × 30</option>
+              <option value="60x40">60 × 40</option>
+              <option value="70x50">70 × 50</option>
+              <option value="80x50">80 × 50</option>
+              <option value="100x60">100 × 60</option>
+              <option value="100x100">100 × 100</option>
+              <option value="100x150">100 × 150</option>
+              <option value="custom">自定义…</option>
+            </select>
+            <div class="field-row hide" id="customwrap">
+              <input type="number" id="cw" class="grow" min="10" max="300" step="1" placeholder="宽" value="40" aria-label="自定义宽度 mm">
+              <span class="sep">×</span>
+              <input type="number" id="ch" class="grow" min="10" max="300" step="1" placeholder="高" value="30" aria-label="自定义高度 mm">
+              <span class="unit">mm</span>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">二维码大小</span>
+            <div class="seg" role="radiogroup" aria-label="二维码大小">
+              <label><input type="radio" name="qrscale" value="0.8"><span>小</span></label>
+              <label><input type="radio" name="qrscale" value="1" checked><span>标准</span></label>
+              <label><input type="radio" name="qrscale" value="1.15"><span>大</span></label>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">文字大小</span>
+            <div class="seg" role="radiogroup" aria-label="文字大小">
+              <label><input type="radio" name="fscale" value="0.85"><span>小</span></label>
+              <label><input type="radio" name="fscale" value="1" checked><span>标准</span></label>
+              <label><input type="radio" name="fscale" value="1.2"><span>大</span></label>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <!-- ④ 筛选：三个通用条件，全部按「与」组合 -->
+      <details class="sect" id="sect4" open>
+        <summary class="sect-hd"><span class="step">4</span>筛选范围<span class="badge hide" id="filterBadge"></span></summary>
+        <div class="sect-bd">
+
+          <!-- 条件一：文本 -->
+          <div class="cond">
+            <div class="cond-hd"><span class="cond-tag">文本</span>关键字检索</div>
+            <div class="field">
+              <select id="tField" aria-label="文本检索字段">
+                <option value="__all__">全部字段</option>
+              </select>
+            </div>
+            <textarea id="kw" rows="2" placeholder="可粘贴多个值，空格 / 逗号 / 换行分隔"></textarea>
+            <div class="seg" role="radiogroup" aria-label="匹配方式">
+              <label><input type="radio" name="kwmode" value="fuzzy" checked><span>包含</span></label>
+              <label><input type="radio" name="kwmode" value="exact"><span>完全相等</span></label>
+            </div>
+            <p class="hint err" id="miss"></p>
+          </div>
+
+          <!-- 条件二：枚举 -->
+          <div class="cond" id="enumCond">
+            <div class="cond-hd"><span class="cond-tag">枚举</span>按取值筛选</div>
+            <div class="field-row">
+              <select id="eField" class="grow" aria-label="枚举筛选字段">
+                <option value="">不启用</option>
+              </select>
+              <select id="eValue" class="grow" aria-label="枚举取值" disabled>
+                <option value="__all__">全部</option>
+              </select>
+            </div>
+            <p class="hint" id="enumTip"></p>
+          </div>
+
+          <!-- 条件三：数值 -->
+          <div class="cond" id="numCond">
+            <div class="cond-hd"><span class="cond-tag">数值</span>按数值比较</div>
+            <div class="field-row">
+              <select id="nField" class="grow" aria-label="数值筛选字段">
+                <option value="">不启用</option>
+              </select>
+              <select id="nOp" class="op" aria-label="比较运算符" disabled>
+                <option value="gt">&gt;</option>
+                <option value="ge">&ge;</option>
+                <option value="eq">=</option>
+                <option value="ne">&ne;</option>
+                <option value="le">&le;</option>
+                <option value="lt">&lt;</option>
+              </select>
+              <input type="number" id="nValue" class="numin" step="any" placeholder="值" aria-label="比较值" disabled>
+            </div>
+            <p class="hint" id="numTip"></p>
+          </div>
+
+          <div class="field">
+            <label for="from">条数范围（留空 = 全部）</label>
+            <div class="field-row">
+              <input type="number" id="from" class="grow" min="1" step="1" placeholder="起" aria-label="起始条数">
+              <span class="sep">~</span>
+              <input type="number" id="to" class="grow" min="1" step="1" placeholder="止" aria-label="结束条数">
+            </div>
+          </div>
+
+          <button class="btn ghost block sm" id="clearFilterBtn" type="button">清空全部筛选</button>
+        </div>
+      </details>
+
+      <!-- 统计 -->
+      <div class="stats">
+        <div class="stat"><div class="v" id="statRaw">—</div><div class="k">原始行数</div></div>
+        <div class="stat hi"><div class="v" id="statOut">—</div><div class="k">可打印枚数</div></div>
+        <div class="stat"><div class="v" id="statPages">—</div><div class="k">预计页数</div></div>
+      </div>
+
+      <button class="btn ghost block" id="applyBtn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"></path>
+        </svg>
+        重新生成预览
+      </button>
+
+      <p class="note">
+        <b>打印前请检查：</b>浏览器打印对话框里把「边距」设为<b>无 / 默认</b>、关闭<b>页眉页脚</b>，
+        并勾选<b>背景图形</b>（否则裁切线不出纸）。
+      </p>
+
+      <button class="btn block only-mobile" id="doneBtn" type="button">查看预览</button>
+    </aside>
+
+    <!-- ======================================================== 预览区 -->
+    <section class="canvas">
+      <div class="canvas-bar no-print">
+        <span id="count" class="count">尚无预览内容</span>
+        <span class="spacer"></span>
+        <div class="zoom">
+          <button class="btn ghost icon" id="zoomOut" type="button" aria-label="缩小预览">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"></path></svg>
+          </button>
+          <button class="val" id="zoomVal" type="button" title="点击：适应宽度">100%</button>
+          <button class="btn ghost icon" id="zoomIn" type="button" aria-label="放大预览">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+          </button>
+        </div>
+      </div>
+      <div class="viewport" id="viewport">
+        <div id="stage"></div>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<!-- ===== 内联依赖 1/2：SheetJS xlsx 0.20.3（Apache-2.0）https://sheetjs.com ===== -->
+<script>
+/* SheetJS xlsx 0.20.3 (npm @e965/xlsx mirror of official build) */
+<!-- @include vendor/xlsx.full.min.js -->
+</script>
+
+<!-- ===== 内联依赖 2/2：qrcode.js by Kazuhiko Arase（MIT）http://www.d-project.com ===== -->
+<script>
+<!-- @include vendor/qrcode.js -->
+</script>
+
+<!-- ===== 码制模块：Code 128 + DataMatrix ECC200（本项目实现）===== -->
+<script>
+<!-- @include src/codes.js -->
+</script>
+
+<!-- ===== 数据解析模块：文件识别 + CSV / Excel 取值（本项目实现）===== -->
+<script>
+<!-- @include src/data.js -->
+</script>
+
+<!-- ===== 应用逻辑 ===== -->
+<script>
+<!-- @include src/app.js -->
+</script>
+</body>
+</html>

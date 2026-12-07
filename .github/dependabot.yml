@@ -1,5 +1,6 @@
-# Dependabot：保持 CI 里的 GitHub Actions 与解码器依赖为最新。页面本身的依赖
-# （SheetJS、qrcode.js）内联在 index.html 里，Dependabot 看不到，需要手动更新。
+# Dependabot：保持 CI 里的 GitHub Actions、解码器、部署镜像与 npm 开发依赖为最新。
+# 页面内联的 SheetJS、qrcode.js 在 vendor/，版本登记在 package.json：Dependabot 的 npm 更新
+# 就是升级提醒，按 tools/vendor.mjs 开头的步骤把新文件拷进 vendor/ 并重新构建。
 version: 2
 updates:
   - package-ecosystem: "github-actions"
