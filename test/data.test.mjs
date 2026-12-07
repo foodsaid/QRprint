@@ -342,6 +342,20 @@ section('xlsx 读取器：拒绝与上限');
   const one = ['<row r="1"><c r="A1" t="inlineStr"><is><t>Key</t></is></c></row>'];
   await rejects('加密标志', () => read(xlsxParts({ sheets: one }, { flags: 1 })), /密码保护/);
   await rejects('xlsb', () => read(xlsxParts({ sheets: one, wbPath: 'xl/workbook.bin' })), /xlsb/);
+  {
+    // 老浏览器：没有 DecompressionStream（Firefox 112、Safari 16.3 及更早），
+    // 或者有但不认 deflate-raw（Chrome / Edge 80–102，构造时抛 TypeError）
+    const DS = globalThis.DecompressionStream;
+    try {
+      globalThis.DecompressionStream = undefined;
+      await rejects('浏览器没有 DecompressionStream', () => read(xlsxParts({ sheets: one })), /浏览器版本过旧/);
+      globalThis.DecompressionStream = function (f) {
+        if (f === 'deflate-raw') throw new TypeError('Unsupported compression format');
+        return new DS(f);
+      };
+      await rejects('浏览器不支持 deflate-raw', () => read(xlsxParts({ sheets: one })), /浏览器版本过旧/);
+    } finally { globalThis.DecompressionStream = DS; }
+  }
   await rejects('解压后超过上限（压缩炸弹）', () => read(xlsxBomb(12), { maxUnzip: 8 * 1048576 }), /解压后超过 8 MB/);
   await rejects('上限只能调低', () => read(xlsxBomb(1), { maxUnzip: 1e15 }).then(() => { throw new Error('ok-not-raised'); }), /ok-not-raised/);
   const bad = new Uint8Array(xlsxParts({ sheets: one }));
