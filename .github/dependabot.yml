@@ -1,5 +1,6 @@
-# Dependabot：保持 CI 里的 GitHub Actions 与解码器依赖为最新。页面本身的依赖
-# （SheetJS、qrcode.js）内联在 index.html 里，Dependabot 看不到，需要手动更新。
+# Dependabot：保持 CI 里的 GitHub Actions、解码器、部署镜像与 npm 开发依赖为最新。
+# 页面内联的 qrcode.js 在 vendor/（SheetJS 只是测试用的开发依赖），版本登记在 package.json：Dependabot 的 npm 更新
+# 就是升级提醒，按 tools/vendor.mjs 开头的步骤把新文件拷进 vendor/ 并重新构建。
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -18,6 +19,36 @@ updates:
   # 交叉验证用的 zxing-cpp / Pillow（test/crosscheck/requirements.txt，带哈希）
   - package-ecosystem: "pip"
     directory: "/test/crosscheck"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "test(deps)"
+
+  # 内网部署镜像：deploy/Dockerfile 的 nginx
+  - package-ecosystem: "docker"
+    directory: "/deploy"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "deploy(deps)"
+
+  # 内网部署：deploy/compose.yaml 里的 cloudflared
+  - package-ecosystem: "docker-compose"
+    directory: "/deploy"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 14
+    commit-message:
+      prefix: "deploy(deps)"
+
+  # 端到端测试的开发依赖（package.json / package-lock.json）
+  - package-ecosystem: "npm"
+    directory: "/"
     schedule:
       interval: "monthly"
     cooldown:

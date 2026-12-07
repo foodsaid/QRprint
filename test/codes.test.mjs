@@ -1,8 +1,8 @@
 /* =====================================================================
    码制模块（Code 128 + DataMatrix ECC200）的离线验证
    ---------------------------------------------------------------------
-   直接从 ../index.html 里把码制那段代码抠出来跑，不复制源码、不需要构建，
-   所以项目仍然只有一个可交付文件。
+   直接读 ../src/codes.js（构建进 index.html 的同一份源码）来跑，
+   并核对 index.html 里确实是这份代码（冒烟）。
 
    运行：  node test/codes.test.mjs
    除 Node 本身外没有任何依赖。全部通过时退出码为 0。
@@ -15,19 +15,14 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HTML = join(HERE, '..', 'index.html');
-
-/* ---------------- 从单文件里抠出码制模块 ---------------- */
+/* ---------------- 码制模块源码 ---------------- */
 function extractCodesBlock() {
-  const html = readFileSync(HTML, 'utf8');
-  const MARK = '<!-- ===== 码制模块';
-  const at = html.indexOf(MARK);
-  if (at < 0) throw new Error('index.html 里找不到码制模块的标记注释');
-  const open = html.indexOf('<script>\n', at);
-  const close = html.indexOf('\n</script>', open);
-  if (open < 0 || close < 0) throw new Error('码制模块的 script 标签不完整');
-  const src = html.slice(open + '<script>\n'.length, close);
-  if (!src.includes('var QRPCodes')) throw new Error('抠出来的不是码制模块');
+  const src = readFileSync(join(HERE, '..', 'src', 'codes.js'), 'utf8');
+  if (!src.includes('var QRPCodes')) throw new Error('src/codes.js 不是码制模块');
+  // 冒烟：交付的 index.html 里必须就是这份代码
+  if (!readFileSync(join(HERE, '..', 'index.html'), 'utf8').includes('<script>\n' + src + '</script>')) {
+    throw new Error('index.html 里的码制模块与 src/codes.js 不一致：请运行 node build.mjs');
+  }
   return src;
 }
 // 该模块不碰 DOM，可直接在 Node 里求值

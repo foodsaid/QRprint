@@ -1,8 +1,8 @@
 /* =====================================================================
    交叉验证 1/2：导出 QRprint 实际生成的码图模块矩阵
    ---------------------------------------------------------------------
-   与 codes.test.mjs 一样，直接从 ../../index.html 里取出 qrcode.js 和码制模块
-   运行，不复制源码；二维码的版本、纠错等级和字符编码也从页面的应用逻辑里读，
+   与 codes.test.mjs 一样，直接读 vendor/qrcode.js 与 src/codes.js（构建进
+   index.html 的同一份源码）运行；二维码的版本、纠错等级和字符编码也从页面的应用逻辑里读，
    保证导出的就是页面上真正会打印出来的码。
 
    运行：  node test/crosscheck/export.mjs > symbols.json
@@ -12,23 +12,16 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-const HTML = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'index.html'), 'utf8');
-
-function scriptAfter(marker) {
-  const at = HTML.indexOf(marker);
-  if (at < 0) throw new Error('index.html 里找不到标记：' + marker);
-  const open = HTML.indexOf('<script>\n', at);
-  const close = HTML.indexOf('\n</script>', open);
-  return HTML.slice(open + '<script>\n'.length, close);
-}
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const src = (p) => readFileSync(join(ROOT, p), 'utf8');
 
 // qrcode.js（内联依赖 2/2）与本项目的码制模块，都不碰 DOM；
 // 页面里 qrcode 是全局变量，这里把它传给码制模块，效果相同
-const qrcode = new Function(scriptAfter('<!-- ===== 内联依赖 2/2') + '\nreturn qrcode;')();
-const C = new Function('qrcode', scriptAfter('<!-- ===== 码制模块') + '\nreturn QRPCodes;')(qrcode);
+const qrcode = new Function(src('vendor/qrcode.js') + '\nreturn qrcode;')();
+const C = new Function('qrcode', src('src/codes.js') + '\nreturn QRPCodes;')(qrcode);
 
 // 页面应用逻辑里的二维码设置：版本、纠错等级，以及（若有）字符编码
-const app = scriptAfter('<!-- ===== 应用逻辑');
+const app = src('src/app.js');
 const qrConf = app.match(/var QR_EC = "([LMQH])", QR_TYPE = (\d+);/);
 if (!qrConf) throw new Error('应用逻辑里找不到 QR_EC / QR_TYPE');
 const QR_EC = qrConf[1], QR_TYPE = Number(qrConf[2]);

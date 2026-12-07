@@ -3,7 +3,7 @@
    ---------------------------------------------------------------------
    test/gs1_vectors.json 是姊妹项目 qrbarcode 的测试向量原样拷贝（来源见
    VECTORS_SOURCE，CI 会核对与上游一致），保证两边生成的 GS1 码完全相同。
-   直接从 ../index.html 取出码制模块运行，不复制源码。
+   直接读 ../src/codes.js（构建进 index.html 的同一份源码）运行。
 
    运行：  node test/gs1.test.mjs        全部通过时退出码为 0
    ===================================================================== */
@@ -20,10 +20,7 @@ export const VECTORS_SOURCE = {
   sha256: '6758439cf26b62caf870cc555b4832d054a9e9433b62ac542ff65a42cefd7ec5',
 };
 
-const html = readFileSync(join(HERE, '..', 'index.html'), 'utf8');
-const at = html.indexOf('<!-- ===== 码制模块');
-const open = html.indexOf('<script>\n', at), close = html.indexOf('\n</script>', open);
-const C = new Function(html.slice(open + '<script>\n'.length, close) + '\nreturn QRPCodes;')();
+const C = new Function(readFileSync(join(HERE, '..', 'src', 'codes.js'), 'utf8') + '\nreturn QRPCodes;')();
 
 const raw = readFileSync(join(HERE, 'gs1_vectors.json'));
 const V = JSON.parse(raw);
