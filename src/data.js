@@ -692,9 +692,11 @@ var QRPData = (function(){
       });
     }
     if(e.method !== 8) return Promise.reject(new Error("不支持的压缩方式，请在 Excel 里另存为 xlsx 再试"));
-    if(typeof DecompressionStream !== "function") return Promise.reject(new Error("浏览器版本过旧，无法读取 xlsx（请升级浏览器，或另存为 CSV）"));
-    var rs = new ReadableStream({ start: function(c){ c.enqueue(data); c.close(); } })
-               .pipeThrough(new DecompressionStream("deflate-raw"));
+    // 需要 DecompressionStream 且支持 deflate-raw：Chrome / Edge 103、Firefox 113、Safari 16.4 起。
+    // Chrome 80–102 有 DecompressionStream 但不认 deflate-raw，构造时抛 TypeError，同样按「版本过旧」提示
+    var OLD = "浏览器版本过旧，无法读取 xlsx（请升级浏览器，或另存为 CSV）", ds;
+    try{ ds = new DecompressionStream("deflate-raw"); }catch(err){ return Promise.reject(new Error(OLD)); }
+    var rs = new ReadableStream({ start: function(c){ c.enqueue(data); c.close(); } }).pipeThrough(ds);
     var reader = rs.getReader();
     function pump(){
       return reader.read().then(function(r){

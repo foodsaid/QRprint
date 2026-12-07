@@ -6,7 +6,9 @@
 
 > 正式地址设在能加安全响应头的平台后会写在这里；GitHub Pages 地址一直保留作备用。公司内网自己部署见下面的「[部署](#部署)」。
 
-打不开、或者公司电脑不让上网？点 **Code → Download ZIP**，双击 `index.html` 即可，功能一模一样。就这一个文件，拷 U 盘、发微信都行。手机浏览器也能用。
+打不开、或者公司电脑不让上网？到 [Releases](https://github.com/foodsaid/QRprint/releases/latest) 下载 `index.html`，双击即可，功能一模一样（也可以点 **Code → Download ZIP**，用里面最外层的 `index.html`）。就这一个文件，拷 U 盘、发微信都行。手机浏览器也能用。
+
+浏览器要求：读取 `.xlsx` 需要 Chrome / Edge 103、Firefox 113、Safari 16.4 及以上（2023 年以后的版本）；更老的浏览器会提示升级，或者把表格另存为 `.csv` 再用。
 
 ## 怎么用
 
@@ -65,7 +67,7 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 
 **已做的防护**，每条都用构造的攻击样例实测过，不是只读代码下的结论：
 
-- CSP 的 `script-src` **只放行页面里 6 段脚本各自的 SHA-256**，没有 `'unsafe-inline'`。就算页面被插进一段别的脚本，浏览器也会拒绝执行（实测拦截并报 CSP 违规）。改过任何一段脚本都要运行 `node build.mjs` 重新生成页面与哈希，CI 会核对。
+- CSP 的 `script-src` **只放行页面里每段脚本各自的 SHA-256**（见下面的指纹表），没有 `'unsafe-inline'`。就算页面被插进一段别的脚本，浏览器也会拒绝执行（实测拦截并报 CSP 违规）。改过任何一段脚本都要运行 `node build.mjs` 重新生成页面与哈希，CI 会核对。
 - 全项目**零 `innerHTML` 写入**，表格内容只走 DOM 文本节点；CSP 额外开启 `require-trusted-types-for 'script'`，从平台层面堵死这类写入。含 `<img onerror>` / `<script>` / `<svg onload>` 的表格实测全部按纯文本打印。`tools/check.mjs` 会在 CI 里检查本项目代码中没有 `innerHTML` 等写入。
 - 以表格内容为键的字典一律 `Object.create(null)`（解析结果从 Worker 传回时会变成普通对象，收到后先恢复成无原型字典）。表头与取值均为 `__proto__` / `constructor` 的表格实测 `Object.prototype` 零变化。
 - **文件在 Web Worker 里解析**：界面不冻结，解析时可以点「取消解析」；超过 30 秒自动终止 Worker，内存随之释放。Worker 的脚本就是页面里已经被 CSP 哈希放行的数据解析模块原文，拼成 `blob:` 地址交给 Worker；CSP 只为此多放行 `worker-src blob:`，Trusted Types 也只多一条名为 `qrp-worker` 的策略，且它只接受页面刚生成的那一个地址。浏览器不支持（或 `file://` 下不允许）时自动退回主线程解析。`tools/check.mjs` 检查 Worker 只在一处创建、策略名与 CSP 白名单一致。
@@ -86,7 +88,7 @@ GTIN 校验位、批号字符、日期都会检查，有问题的行直接在标
 | 防嵌入检测（本项目） | 71 | `sJIP2TkhTC3gxUuda+zAL21RgLbMEOPHpIGB+YUSpFA=` |
 | qrcode.js (Kazuhiko Arase) | 56,695 | `SccPE+y3tT+8QS58yj+woyV0V0yIAHOZfP0oYAOL1lA=` |
 | 码制模块（本项目） | 20,467 | `R7aXJzydx82D7DWII2JuNbaLOzyFUENRnoGobbuSbeo=` |
-| 数据解析模块（本项目） | 62,231 | `BK+9krNWyj0YT3lHc2MKF7zN3DK/9vb89ePcZ/MBTYg=` |
+| 数据解析模块（本项目） | 62,462 | `SYE4V2WVcLkWfXKKgElGWEP2PNSU3SyEyvvgJz+/Cnw=` |
 | 应用逻辑（本项目） | 54,735 | `Teu48TosDQmOiOLKmBYh1j8jzFc6Fm5Drf+estByh6A=` |
 
 > 唯一的第三方库 qrcode.js 的哈希钉在 `tools/check.mjs` 里，被改动一个字节 CI 都会失败。v1.3.0 起页面不再内联 SheetJS（旧版用于读取 xlsx / xls），也就不再受它的 CVE 影响。
